@@ -399,6 +399,51 @@ struct FramingAndStampSettings: Codable, Equatable, Hashable {
     }
 }
 
+enum TextureOverlayStyle: String, CaseIterable, Identifiable, Codable {
+    case none = "Không"
+    case nightBokeh = "Bokeh đêm"
+    case dappledSunlight = "Nắng xuyên lá"
+    case rainGlass = "Mưa kính"
+
+    var id: String { rawValue }
+}
+
+struct SpotHealPoint: Identifiable, Codable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var normalizedX: Double // 0...1 top-left UI coordinates
+    var normalizedY: Double
+    var radiusFraction: Double = 0.032
+}
+
+struct PortraitRetouchSettings: Codable, Equatable, Hashable {
+    var skinSmooth: Double = 0.0   // 0...1
+    var eyeBrighten: Double = 0.0  // 0...1
+    var rosySkin: Double = 0.0     // 0...1
+
+    static let identity = PortraitRetouchSettings()
+
+    var isIdentity: Bool {
+        skinSmooth < 0.005 && eyeBrighten < 0.005 && rosySkin < 0.005
+    }
+}
+
+struct ColorSplashSettings: Codable, Equatable, Hashable {
+    var isEnabled: Bool = false
+    var targetHueDegrees: Double = 0.0  // 0...360° (0 = Đỏ)
+    var toleranceDegrees: Double = 32.0 // 10...70°
+
+    static let disabled = ColorSplashSettings()
+}
+
+struct TiltShiftSettings: Codable, Equatable, Hashable {
+    var strength: Double = 0.0  // 0...1
+    var focusY: Double = 0.5    // 0.15...0.85
+
+    static let identity = TiltShiftSettings()
+
+    var isIdentity: Bool { strength < 0.005 }
+}
+
 // MARK: - Complete Color Recipe / Adjustment Formula
 
 struct ColorFormula: Codable, Equatable, Hashable {
@@ -426,6 +471,19 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var lightLeakStyle: LightLeakStyle = .none
     var lightLeakIntensity: Double = 0.0 // 0.0 ... 1.0
     var filmDust: Double = 0.0        // 0.0 ... 1.0
+
+    // Pro Repair, Optical & AI Retouch (Packs 2, 5, 6)
+    var autoEnhance: Bool = false
+    var dehaze: Double = 0.0          // 0.0 ... 1.0
+    var noiseReduction: Double = 0.0  // 0.0 ... 1.0
+    var perspectiveVertical: Double = 0.0   // -1.0 ... +1.0
+    var perspectiveHorizontal: Double = 0.0 // -1.0 ... +1.0
+    var portraitRetouch: PortraitRetouchSettings = .identity
+    var spotHealPoints: [SpotHealPoint] = []
+    var colorSplash: ColorSplashSettings = .disabled
+    var tiltShift: TiltShiftSettings = .identity
+    var textureOverlayStyle: TextureOverlayStyle = .none
+    var textureOverlayIntensity: Double = 0.0
 
     // Local Masking (Subject & Sky Gradient)
     var masking: LocalMaskingSettings = .identity
@@ -464,6 +522,17 @@ struct ColorFormula: Codable, Equatable, Hashable {
         lightLeakStyle: LightLeakStyle = .none,
         lightLeakIntensity: Double = 0.0,
         filmDust: Double = 0.0,
+        autoEnhance: Bool = false,
+        dehaze: Double = 0.0,
+        noiseReduction: Double = 0.0,
+        perspectiveVertical: Double = 0.0,
+        perspectiveHorizontal: Double = 0.0,
+        portraitRetouch: PortraitRetouchSettings = .identity,
+        spotHealPoints: [SpotHealPoint] = [],
+        colorSplash: ColorSplashSettings = .disabled,
+        tiltShift: TiltShiftSettings = .identity,
+        textureOverlayStyle: TextureOverlayStyle = .none,
+        textureOverlayIntensity: Double = 0.0,
         masking: LocalMaskingSettings = .identity,
         curves: RGBToneCurves = .identity,
         hsl: HSLSettings = .empty,
@@ -493,6 +562,17 @@ struct ColorFormula: Codable, Equatable, Hashable {
         self.lightLeakStyle = lightLeakStyle
         self.lightLeakIntensity = lightLeakIntensity
         self.filmDust = filmDust
+        self.autoEnhance = autoEnhance
+        self.dehaze = dehaze
+        self.noiseReduction = noiseReduction
+        self.perspectiveVertical = perspectiveVertical
+        self.perspectiveHorizontal = perspectiveHorizontal
+        self.portraitRetouch = portraitRetouch
+        self.spotHealPoints = spotHealPoints
+        self.colorSplash = colorSplash
+        self.tiltShift = tiltShift
+        self.textureOverlayStyle = textureOverlayStyle
+        self.textureOverlayIntensity = textureOverlayIntensity
         self.masking = masking
         self.curves = curves
         self.hsl = hsl
@@ -525,6 +605,17 @@ struct ColorFormula: Codable, Equatable, Hashable {
         lightLeakStyle = try c.decodeIfPresent(LightLeakStyle.self, forKey: .lightLeakStyle) ?? .none
         lightLeakIntensity = try c.decodeIfPresent(Double.self, forKey: .lightLeakIntensity) ?? 0
         filmDust = try c.decodeIfPresent(Double.self, forKey: .filmDust) ?? 0
+        autoEnhance = try c.decodeIfPresent(Bool.self, forKey: .autoEnhance) ?? false
+        dehaze = try c.decodeIfPresent(Double.self, forKey: .dehaze) ?? 0
+        noiseReduction = try c.decodeIfPresent(Double.self, forKey: .noiseReduction) ?? 0
+        perspectiveVertical = try c.decodeIfPresent(Double.self, forKey: .perspectiveVertical) ?? 0
+        perspectiveHorizontal = try c.decodeIfPresent(Double.self, forKey: .perspectiveHorizontal) ?? 0
+        portraitRetouch = try c.decodeIfPresent(PortraitRetouchSettings.self, forKey: .portraitRetouch) ?? .identity
+        spotHealPoints = try c.decodeIfPresent([SpotHealPoint].self, forKey: .spotHealPoints) ?? []
+        colorSplash = try c.decodeIfPresent(ColorSplashSettings.self, forKey: .colorSplash) ?? .disabled
+        tiltShift = try c.decodeIfPresent(TiltShiftSettings.self, forKey: .tiltShift) ?? .identity
+        textureOverlayStyle = try c.decodeIfPresent(TextureOverlayStyle.self, forKey: .textureOverlayStyle) ?? .none
+        textureOverlayIntensity = try c.decodeIfPresent(Double.self, forKey: .textureOverlayIntensity) ?? 0
         masking = try c.decodeIfPresent(LocalMaskingSettings.self, forKey: .masking) ?? .identity
         curves = try c.decodeIfPresent(RGBToneCurves.self, forKey: .curves) ?? .identity
         hsl = try c.decodeIfPresent(HSLSettings.self, forKey: .hsl) ?? .empty
@@ -555,6 +646,16 @@ struct ColorFormula: Codable, Equatable, Hashable {
         abs(halation) < 0.001 &&
         (lightLeakStyle == .none || abs(lightLeakIntensity) < 0.001) &&
         abs(filmDust) < 0.001 &&
+        !autoEnhance &&
+        abs(dehaze) < 0.001 &&
+        abs(noiseReduction) < 0.001 &&
+        abs(perspectiveVertical) < 0.001 &&
+        abs(perspectiveHorizontal) < 0.001 &&
+        portraitRetouch.isIdentity &&
+        spotHealPoints.isEmpty &&
+        !colorSplash.isEnabled &&
+        tiltShift.isIdentity &&
+        (textureOverlayStyle == .none || abs(textureOverlayIntensity) < 0.001) &&
         masking.isIdentity &&
         abs(monochromeStrength) < 0.001 &&
         abs(sepiaStrength) < 0.001 &&
@@ -592,6 +693,17 @@ struct ColorFormula: Codable, Equatable, Hashable {
             lightLeakStyle: lightLeakStyle,
             lightLeakIntensity: lightLeakIntensity * t,
             filmDust: filmDust * t,
+            autoEnhance: autoEnhance,
+            dehaze: dehaze * t,
+            noiseReduction: noiseReduction * t,
+            perspectiveVertical: perspectiveVertical * t,
+            perspectiveHorizontal: perspectiveHorizontal * t,
+            portraitRetouch: portraitRetouch,
+            spotHealPoints: spotHealPoints,
+            colorSplash: colorSplash,
+            tiltShift: tiltShift,
+            textureOverlayStyle: textureOverlayStyle,
+            textureOverlayIntensity: textureOverlayIntensity * t,
             masking: masking,
             curves: curves.scaled(by: t),
             hsl: hsl.scaled(by: t),
@@ -626,6 +738,17 @@ struct ColorFormula: Codable, Equatable, Hashable {
             lightLeakStyle: manual.lightLeakStyle != .none ? manual.lightLeakStyle : lightLeakStyle,
             lightLeakIntensity: max(0.0, min(1.0, lightLeakIntensity + manual.lightLeakIntensity)),
             filmDust: max(0.0, min(1.0, filmDust + manual.filmDust)),
+            autoEnhance: autoEnhance || manual.autoEnhance,
+            dehaze: max(0.0, min(1.0, dehaze + manual.dehaze)),
+            noiseReduction: max(0.0, min(1.0, noiseReduction + manual.noiseReduction)),
+            perspectiveVertical: max(-1.0, min(1.0, perspectiveVertical + manual.perspectiveVertical)),
+            perspectiveHorizontal: max(-1.0, min(1.0, perspectiveHorizontal + manual.perspectiveHorizontal)),
+            portraitRetouch: manual.portraitRetouch.isIdentity ? portraitRetouch : manual.portraitRetouch,
+            spotHealPoints: manual.spotHealPoints.isEmpty ? spotHealPoints : manual.spotHealPoints,
+            colorSplash: manual.colorSplash.isEnabled ? manual.colorSplash : colorSplash,
+            tiltShift: manual.tiltShift.isIdentity ? tiltShift : manual.tiltShift,
+            textureOverlayStyle: manual.textureOverlayStyle != .none ? manual.textureOverlayStyle : textureOverlayStyle,
+            textureOverlayIntensity: max(0.0, min(1.0, textureOverlayIntensity + manual.textureOverlayIntensity)),
             masking: manual.masking.isIdentity ? masking : manual.masking,
             curves: curves.combined(with: manual.curves),
             hsl: hsl.combined(with: manual.hsl),

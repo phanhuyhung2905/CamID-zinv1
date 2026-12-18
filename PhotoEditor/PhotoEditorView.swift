@@ -23,7 +23,9 @@ struct PhotoEditorView: View {
     @State private var showSaveProjectSheet = false
     @State private var showCreatePresetSheet = false
     @State private var showPublishingStudio = false
+    @State private var showCreativeStudios = false
     @State private var showAISuggestionsSheet = false
+    @State private var isSpotHealingMode = false
     @State private var projectTitleInput = ""
     @State private var customPresetNameInput = ""
     @State private var customPresetDescInput = ""
@@ -146,6 +148,9 @@ struct PhotoEditorView: View {
         .sheet(isPresented: $showPublishingStudio) {
             PublishingAndLUTStudioSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
         }
+        .sheet(isPresented: $showCreativeStudios) {
+            CreativeStudiosSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
+        }
         .sheet(isPresented: $showAISuggestionsSheet) {
             aiAutoMatchSheet
         }
@@ -220,6 +225,32 @@ struct PhotoEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
                             Text("Điện ảnh, Hoài cổ, Trong trẻo, Hàn Quốc, Nhật Bản, Đen trắng...")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(CamIDTheme.textMuted)
+                    }
+                    .padding(14)
+                    .camIDCard(cornerRadius: 18)
+                }
+
+                // Quick Creative Studios (Video Grade, Double Exposure, Contact Sheet, Palette Card)
+                Button {
+                    showCreativeStudios = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "film.stack.fill")
+                            .font(.title3)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .frame(width: 44, height: 44)
+                            .background(CamIDTheme.champagneGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phòng Sáng Tạo · Chỉnh Màu Video · Contact Sheet")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Chỉnh màu video 63 bộ màu, phơi sáng kép, thẻ bảng màu & học màu từ ảnh mẫu")
                                 .font(.caption2)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -325,6 +356,50 @@ struct PhotoEditorView: View {
                    let original = vm.previewTransformedOriginal ?? vm.previewSourceImage {
                     if isComparingBeforeAfter {
                         BeforeAfterSplitView(originalImage: original, editedImage: edited)
+                    } else if isSpotHealingMode {
+                        GeometryReader { geo in
+                            ZStack {
+                                Image(uiImage: edited)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onEnded { val in
+                                                let nx = Double(min(max(val.location.x / max(1, geo.size.width), 0.02), 0.98))
+                                                let ny = Double(min(max(val.location.y / max(1, geo.size.height), 0.02), 0.98))
+                                                vm.pushUndoCheckpoint()
+                                                vm.recipe.manualFormula.spotHealPoints.append(SpotHealPoint(normalizedX: nx, normalizedY: ny))
+                                                vm.commitCurrentState()
+                                                vm.scheduleRender(immediate: true)
+                                                preferences.triggerHaptic(.light)
+                                            }
+                                    )
+
+                                VStack {
+                                    HStack {
+                                        Text("Chạm trực tiếp vào khuyết điểm cần tẩy (\(vm.recipe.manualFormula.spotHealPoints.count) điểm)")
+                                            .font(.caption2.bold()).foregroundStyle(CamIDTheme.deepBlack)
+                                            .padding(.horizontal, 10).padding(.vertical, 5)
+                                            .background(CamIDTheme.champagneGold, in: Capsule())
+                                        if !vm.recipe.manualFormula.spotHealPoints.isEmpty {
+                                            Button("Xóa điểm tẩy") {
+                                                vm.pushUndoCheckpoint()
+                                                vm.recipe.manualFormula.spotHealPoints.removeAll()
+                                                vm.commitCurrentState()
+                                                vm.scheduleRender(immediate: true)
+                                            }
+                                            .font(.caption2.bold()).foregroundStyle(.white)
+                                            .padding(.horizontal, 9).padding(.vertical, 5)
+                                            .background(CamIDTheme.dangerRed, in: Capsule())
+                                        }
+                                    }
+                                    .padding(.top, 10)
+                                    Spacer()
+                                }
+                            }
+                        }
                     } else {
                         ZoomableImageView(image: edited)
                     }
@@ -538,6 +613,18 @@ struct PhotoEditorView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 utilityPill(
+                    icon: "wand.and.rays",
+                    title: vm.recipe.manualFormula.autoEnhance ? "Đã Tự Động Tối Ưu" : "Tối ưu 1 chạm",
+                    isActive: vm.recipe.manualFormula.autoEnhance
+                ) {
+                    vm.pushUndoCheckpoint()
+                    vm.recipe.manualFormula.autoEnhance.toggle()
+                    vm.commitCurrentState()
+                    vm.scheduleRender(immediate: true)
+                    preferences.triggerHaptic(.medium)
+                }
+
+                utilityPill(
                     icon: "sparkles",
                     title: "AI gợi ý màu",
                     isActive: !vm.aiSuggestions.isEmpty
@@ -546,11 +633,25 @@ struct PhotoEditorView: View {
                 }
 
                 utilityPill(
+                    icon: "bandage.fill",
+                    title: isSpotHealingMode ? "Xong tẩy điểm" : "Tẩy khuyết điểm",
+                    isActive: isSpotHealingMode
+                ) {
+                    isSpotHealingMode.toggle()
+                    if isSpotHealingMode { isComparingBeforeAfter = false }
+                }
+
+                utilityPill(icon: "film.stack", title: "Sáng tạo · Video · 2×2") {
+                    showCreativeStudios = true
+                }
+
+                utilityPill(
                     icon: "rectangle.split.2x1",
                     title: isComparingBeforeAfter ? "Tắt so sánh" : "So sánh trước/sau",
                     isActive: isComparingBeforeAfter
                 ) {
                     isComparingBeforeAfter.toggle()
+                    if isComparingBeforeAfter { isSpotHealingMode = false }
                 }
 
                 utilityPill(icon: "qrcode", title: "LUT · QR · Ghép") {

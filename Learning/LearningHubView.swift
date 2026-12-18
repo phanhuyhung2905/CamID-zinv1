@@ -13,6 +13,7 @@ struct LearningHubView: View {
 
     @State private var selectedLesson: LearningLesson? = nil
     @State private var showPresetBrowser = false
+    @StateObject private var goldenHourService = GoldenHourService()
 
     private var completedLessonIDs: Set<Int> {
         Set(progressEntries.filter { $0.isCompleted }.map { $0.lessonID })
@@ -33,6 +34,8 @@ struct LearningHubView: View {
                         heroHeader
 
                         quickLaunchRow
+
+                        goldenHourCard
 
                         featuredPresetsSection
 
@@ -142,6 +145,74 @@ struct LearningHubView: View {
                 .camIDCard(cornerRadius: 16)
             }
         }
+    }
+
+    // MARK: - Golden Hour & Blue Hour Offline Astronomy Card
+
+    private var goldenHourCard: some View {
+        let s = goldenHourService.schedule
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("LỊCH GIỜ VÀNG & GIỜ XANH", systemImage: "sun.horizon.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                    Text(s.nextHighlightLabel)
+                        .font(.caption2)
+                        .foregroundStyle(CamIDTheme.pureWhite)
+                }
+                Spacer()
+                Button {
+                    goldenHourService.requestGPSLocation()
+                } label: {
+                    Label(goldenHourService.isUsingGPS ? "GPS" : "Định vị", systemImage: "location.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(goldenHourService.isUsingGPS ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(goldenHourService.isUsingGPS ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                }
+            }
+
+            // Quick Vietnam City Picker
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(VietnamCityPreset.presets) { city in
+                        let sel = (!goldenHourService.isUsingGPS && goldenHourService.selectedCity.id == city.id)
+                        Button(city.name) {
+                            goldenHourService.selectCity(city)
+                        }
+                        .font(.caption2.bold())
+                        .foregroundStyle(sel ? CamIDTheme.deepBlack : CamIDTheme.textSecondary)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(sel ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                solarBadge(title: "Giờ Xanh sáng", time: s.formatTime(s.morningBlueHourStart), color: Color(hex: "60A5FA"))
+                solarBadge(title: "Bình minh", time: s.formatTime(s.sunrise), color: CamIDTheme.champagneGold)
+                solarBadge(title: "Giờ Vàng chiều", time: s.formatTime(s.eveningGoldenStart), color: Color(hex: "F59E0B"))
+                solarBadge(title: "Hoàng hôn", time: s.formatTime(s.sunset), color: Color(hex: "F97316"))
+            }
+        }
+        .padding(14)
+        .camIDCard(cornerRadius: 18)
+    }
+
+    private func solarBadge(title: String, time: String, color: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(CamIDTheme.textSecondary)
+                .lineLimit(1)
+            Text(time)
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Featured Exclusive Presets Showcase

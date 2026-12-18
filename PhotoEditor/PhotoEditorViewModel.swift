@@ -426,6 +426,7 @@ final class PhotoEditorViewModel: ObservableObject {
         let lutIntensity = recipe.importedLUTIntensity
         let fmt = preferences.exportFormat
         let quality = preferences.exportQuality
+        let stripPrivacy = preferences.stripPrivacyMetadataOnExport
 
         let encodedData: Data? = await Task.detached(priority: .userInitiated) {
             guard let fullImage = UIImage(data: rawData) else { return nil }
@@ -439,7 +440,13 @@ final class PhotoEditorViewModel: ObservableObject {
                 customLUTIntensity: lutIntensity,
                 applyTransform: true
             )
-            return ImageUtilities.encode(rendered, format: fmt, quality: quality)
+            return ImageUtilities.encode(
+                rendered,
+                format: fmt,
+                quality: quality,
+                stripPrivacyMetadata: stripPrivacy,
+                sourceDataForEXIF: rawData
+            )
         }.value
 
         guard let encodedData else {
@@ -483,6 +490,7 @@ final class PhotoEditorViewModel: ObservableObject {
         let lutIntensity = recipe.importedLUTIntensity
         let fmt = preferences.exportFormat
         let quality = preferences.exportQuality
+        let stripPrivacy = preferences.stripPrivacyMetadataOnExport
         var savedCount = 0
 
         for (idx, data) in batchQueueDatas.enumerated() {
@@ -499,7 +507,13 @@ final class PhotoEditorViewModel: ObservableObject {
                     customLUTIntensity: lutIntensity,
                     applyTransform: true
                 )
-                return ImageUtilities.encode(rendered, format: fmt, quality: quality)
+                return ImageUtilities.encode(
+                    rendered,
+                    format: fmt,
+                    quality: quality,
+                    stripPrivacyMetadata: stripPrivacy,
+                    sourceDataForEXIF: data
+                )
             }.value
 
             if let outData {

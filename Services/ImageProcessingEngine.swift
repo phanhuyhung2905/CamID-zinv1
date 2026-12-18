@@ -11,10 +11,25 @@ struct LoadedCustomLUT: Sendable {
     let cubeData: Data
 }
 
+struct PaletteColorSwatch: Identifiable, Hashable {
+    let id = UUID()
+    let r: Double
+    let g: Double
+    let b: Double
+
+    var hexString: String {
+        String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+
+    var uiColor: UIColor {
+        UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
 final class ImageProcessingEngine: @unchecked Sendable {
     static let shared = ImageProcessingEngine()
 
-    private let ciContext: CIContext
+    let ciContext: CIContext
     private let srgbColorSpace = CGColorSpaceCreateDeviceRGB()
 
     private init() {
@@ -31,7 +46,7 @@ final class ImageProcessingEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: - Main Non-Destructive Render Pipeline (Thread-Safe, Runs Off Main Thread)
+    // MARK: - Main Non-Destructive Render Pipeline
 
     func render(
         sourceImage: UIImage,
@@ -83,7 +98,24 @@ final class ImageProcessingEngine: @unchecked Sendable {
             : FrameAndWatermarkRenderer.apply(to: gradedUI, settings: framing, rawEXIFData: rawDataForDepth)
     }
 
-    // MARK: - Live Camera Frame Processor (Live LUT + Focus Peaking + Zebra + Histogram)
+    /// Public GPU pipeline entry point for Video Grading (`AVMutableVideoComposition`).
+    func applyFormulaToVideoFrame(
+        _ input: CIImage,
+        formula: ColorFormula,
+        customLUT: LoadedCustomLUT? = nil,
+        customLUTIntensity: Double = 1.0
+    ) -> CIImage {
+        applyColorPipeline(
+            to: input,
+            formula: formula,
+            rawDataForDepth: nil,
+            originalExtent: input.extent,
+            customLUT: customLUT,
+            customLUTIntensity: customLUTIntensity
+        )
+    }
+
+    // MARK: - Live Camera Frame Processor (Live LUT + AI Auto-Beautify + Peaking + Zebra + Histogram)
 
     func processLiveCameraFrame(
         pixelBuffer: CVPixelBuffer,
@@ -94,10 +126,8 @@ final class ImageProcessingEngine: @unchecked Sendable {
         computeHistogram: Bool
     ) -> (image: UIImage?, histogram: RGBHistogramData?) {
         var ci = CIImage(cvPixelBuffer: pixelBuffer)
-        // Portrait orientation for iPhone back/front camera sensor
         ci = ci.oriented(isFrontCamera ? .leftMirrored : .right)
 
-        // Downscale live overlay for silky 30fps Metal preview
         let maxSide = max(ci.extent.width, ci.extent.height)
         if maxSide > 720 {
             let scale = 720.0 / maxSide
@@ -107,7 +137,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
 
         let extent = ci.extent
 
-        // 1. Apply Live Preset Filter if active
         if let presetFormula = livePreset, !presetFormula.isIdentity {
             ci = applyColorPipeline(
                 to: ci,
@@ -119,18 +148,14 @@ final class ImageProcessingEngine: @unchecked Sendable {
             )
         }
 
-        // Compute Histogram BEFORE drawing zebra/peaking overlays so readings stay accurate
         var hist: RGBHistogramData? = nil
         if computeHistogram, let hCG = ciContext.createCGImage(ci, from: extent) {
             hist = computeFastHistogram(from: hCG)
         }
 
-        // 2. Real Zebra Overexposure Warning Stripes (luma > 94%)
         if showZebra {
             ci = overlayZebraStripes(on: ci, extent: extent)
         }
-
-        // 3. Real Focus Peaking (High-frequency edge highlight overlay)
         if showFocusPeaking {
             ci = overlayFocusPeaking(on: ci, extent: extent)
         }
@@ -151,8 +176,7 @@ final class ImageProcessingEngine: @unchecked Sendable {
             let frame = CIImage(cvPixelBuffer: pb).oriented(isFrontCamera ? .leftMirrored : .right)
             if let acc = accumulator {
                 count += 1.0
-                let weight = 1.0 / count
-                accumulator = blend(overlay: frame, over: acc, alpha: weight)
+                accumulator = blend(overlay: frame, over: acc, alpha: 1.0 / count)
             } else {
                 accumulator = frame
                 count = 1.0
@@ -166,7 +190,114 @@ final class ImageProcessingEngine: @unchecked Sendable {
         return UIImage(cgImage: cg, scale: 1.0, orientation: .up)
     }
 
-    // MARK: - Core Color Grading Pipeline
+    /// Crops a captured photo to match the live Cinema Aspect Ratio mask (e.g. 2.39:1, 16:9, 4:5, 1:1).
+    func cropImage(_ image: UIImage, toAspectRatio targetRatio: CGFloat) -> UIImage {
+        let normalized = ImageUtilities.normalizedOrientation(image)
+        guard let cg = normalized.cgImage else { return normalized }
+        let w = CGFloat(cg.width)
+        let h = CGFloat(cg.height)
+        let current = w / max(1, h)
+        let cropRect: CGRect
+        if current > targetRatio {
+            let nw = h * targetRatio
+            cropRect = CGRect(x: (w - nw) / 2, y: 0, width: nw, height: h)
+        } else {
+            let nh = w / targetRatio
+            cropRect = CGRect(x: 0, y: (h - nh) / 2, width: w, height: nh)
+        }
+        guard let out = cg.cropping(to: cropRect.integral) else { return normalized }
+        return UIImage(cgImage: out, scale: 1.0, orientation: .up)
+    }
+
+    // MARK: - Color Transfer (Learn & Transfer Color Mood from Any Reference Photo)
+
+    func transferColor(source: UIImage, reference: UIImage, strength: Double) -> UIImage {
+        let t = max(0.0, min(1.0, strength))
+        guard t > 0.01 else { return source }
+        let srcNorm = ImageUtilities.normalizedOrientation(source)
+        let refNorm = ImageUtilities.normalizedOrientation(reference)
+        guard let srcCG = srcNorm.cgImage, let refCG = refNorm.cgImage else { return srcNorm }
+
+        let srcStats = computeRGBMeanStd(cgImage: srcCG)
+        let refStats = computeRGBMeanStd(cgImage: refCG)
+
+        let sr = (refStats.stdR / max(0.04, srcStats.stdR))
+        let sg = (refStats.stdG / max(0.04, srcStats.stdG))
+        let sb = (refStats.stdB / max(0.04, srcStats.stdB))
+
+        let clampedSR = min(max(sr, 0.55), 1.65)
+        let clampedSG = min(max(sg, 0.55), 1.65)
+        let clampedSB = min(max(sb, 0.55), 1.65)
+
+        let br = refStats.meanR - srcStats.meanR * clampedSR
+        let bg = refStats.meanG - srcStats.meanG * clampedSG
+        let bb = refStats.meanB - srcStats.meanB * clampedSB
+
+        let ciSrc = CIImage(cgImage: srcCG)
+        let matrix = CIFilter.colorMatrix()
+        matrix.inputImage = ciSrc
+        matrix.rVector = CIVector(x: CGFloat(1.0 + (clampedSR - 1.0) * t), y: 0, z: 0, w: 0)
+        matrix.gVector = CIVector(x: 0, y: CGFloat(1.0 + (clampedSG - 1.0) * t), z: 0, w: 0)
+        matrix.bVector = CIVector(x: 0, y: 0, z: CGFloat(1.0 + (clampedSB - 1.0) * t), w: 0)
+        matrix.biasVector = CIVector(x: CGFloat(br * t), y: CGFloat(bg * t), z: CGFloat(bb * t), w: 0)
+
+        guard let outCI = matrix.outputImage?.cropped(to: ciSrc.extent),
+              let outCG = ciContext.createCGImage(outCI, from: ciSrc.extent) else {
+            return srcNorm
+        }
+        return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+    }
+
+    // MARK: - Dominant 5-Color Palette Extractor (For Color Palette Poster Card)
+
+    func extractDominantColors(from image: UIImage, count: Int = 5) -> [PaletteColorSwatch] {
+        let small = ImageUtilities.downscale(image, maxDimension: 96)
+        guard let cg = small.cgImage else { return [] }
+        let w = cg.width, h = cg.height
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: w * 4, space: srgbColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return [] }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Quantize into 5x5x5 RGB buckets, pick distinct top buckets sorted by frequency & chromatic diversity
+        struct Bucket { var count = 0; var rSum = 0.0; var gSum = 0.0; var bSum = 0.0 }
+        var buckets: [Int: Bucket] = [:]
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[i]) / 255.0
+            let g = Double(pixels[i + 1]) / 255.0
+            let b = Double(pixels[i + 2]) / 255.0
+            let key = (Int(r * 4.99) << 8) | (Int(g * 4.99) << 4) | Int(b * 4.99)
+            var bk = buckets[key] ?? Bucket()
+            bk.count += 1
+            bk.rSum += r
+            bk.gSum += g
+            bk.bSum += b
+            buckets[key] = bk
+        }
+
+        let sorted = buckets.values.sorted { $0.count > $1.count }
+        var chosen: [PaletteColorSwatch] = []
+        for bk in sorted {
+            let c = Double(max(1, bk.count))
+            let swatch = PaletteColorSwatch(r: bk.rSum / c, g: bk.gSum / c, b: bk.bSum / c)
+            let tooClose = chosen.contains { existing in
+                let dr = existing.r - swatch.r
+                let dg = existing.g - swatch.g
+                let db = existing.b - swatch.b
+                return sqrt(dr * dr + dg * dg + db * db) < 0.16
+            }
+            if !tooClose {
+                chosen.append(swatch)
+                if chosen.count >= count { break }
+            }
+        }
+        return chosen
+    }
+
+    // MARK: - Core Color Grading & Pro Repair Pipeline
 
     private func applyColorPipeline(
         to input: CIImage,
@@ -177,7 +308,64 @@ final class ImageProcessingEngine: @unchecked Sendable {
         customLUTIntensity: Double
     ) -> CIImage {
         var image = input
-        let workingExtent = image.extent
+        var workingExtent = image.extent
+
+        // 0A. Perspective Correction (Vertical / Horizontal Architecture Straighten)
+        if abs(formula.perspectiveVertical) > 0.005 || abs(formula.perspectiveHorizontal) > 0.005 {
+            image = applyPerspectiveCorrection(
+                to: image,
+                vertical: formula.perspectiveVertical,
+                horizontal: formula.perspectiveHorizontal
+            )
+            workingExtent = image.extent
+        }
+
+        // 0B. 1-Tap Apple Auto Enhance Pro
+        if formula.autoEnhance {
+            let autoFilters = image.autoAdjustmentFilters(options: [.redEye: false])
+            for filter in autoFilters {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                if let out = filter.outputImage {
+                    image = out.cropped(to: workingExtent)
+                }
+            }
+        }
+
+        // 0C. Noise Reduction (Night ISO Cleanup)
+        if formula.noiseReduction > 0.005 {
+            let nr = CIFilter.noiseReduction()
+            nr.inputImage = image
+            nr.noiseLevel = Float(0.01 + formula.noiseReduction * 0.08)
+            nr.sharpness = Float(max(0.1, 0.5 - formula.noiseReduction * 0.2))
+            if let out = nr.outputImage?.cropped(to: workingExtent) { image = out }
+        }
+
+        // 0D. Spot Healing Points (Clean small blemishes / dust / distractions)
+        if !formula.spotHealPoints.isEmpty {
+            image = applySpotHealing(to: image, extent: workingExtent, points: formula.spotHealPoints)
+        }
+
+        // 0E. Vision Face Landmarks Portrait Retouch (Skin Smooth + Bright Eyes + Rosy Tone)
+        if !formula.portraitRetouch.isIdentity {
+            image = applyVisionPortraitRetouch(to: image, extent: workingExtent, settings: formula.portraitRetouch)
+        }
+
+        // 0F. Dehaze (Atmospheric Clarity & Deep Black Recovery)
+        if formula.dehaze > 0.005 {
+            let dehazeCurve = ToneCurvePoints(
+                p0: 0.0,
+                p1: max(0.08, 0.25 - formula.dehaze * 0.08),
+                p2: max(0.38, 0.50 - formula.dehaze * 0.05),
+                p3: min(0.84, 0.75 + formula.dehaze * 0.03),
+                p4: 1.0
+            )
+            image = applyToneCurve(image, points: dehazeCurve)
+            let cc = CIFilter.colorControls()
+            cc.inputImage = image
+            cc.contrast = Float(1.0 + formula.dehaze * 0.22)
+            cc.saturation = Float(1.0 + formula.dehaze * 0.18)
+            if let out = cc.outputImage { image = out }
+        }
 
         // 1. Exposure
         if abs(formula.exposure) > 0.001 {
@@ -255,12 +443,13 @@ final class ImageProcessingEngine: @unchecked Sendable {
             image = applyPerChannelCurves(image, curves: formula.curves)
         }
 
-        // 8. GPU 3D LUT for 8-Band HSL + Split Toning + Selective Color
-        if !formula.hsl.isIdentity || !formula.splitToning.isIdentity || !formula.selectiveColor.isIdentity {
+        // 8. GPU 3D LUT for 8-Band HSL + Split Toning + Selective Color + Color Splash
+        if !formula.hsl.isIdentity || !formula.splitToning.isIdentity || !formula.selectiveColor.isIdentity || formula.colorSplash.isEnabled {
             if let cubeData = buildColorCubeData(
                 hsl: formula.hsl,
                 splitToning: formula.splitToning,
-                selective: formula.selectiveColor
+                selective: formula.selectiveColor,
+                colorSplash: formula.colorSplash
             ) {
                 let cube = CIFilter.colorCubeWithColorSpace()
                 cube.inputImage = image
@@ -283,7 +472,7 @@ final class ImageProcessingEngine: @unchecked Sendable {
             }
         }
 
-        // 10. Local Masking (Subject Mask + Top Linear Sky Gradient Mask)
+        // 10. Local Masking (Subject + Top Sky Linear Gradient)
         if !formula.masking.isIdentity {
             image = applyLocalMasking(to: image, extent: workingExtent, masking: formula.masking)
         }
@@ -297,7 +486,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 image = blend(overlay: monoOut, over: image, alpha: formula.monochromeStrength)
             }
         }
-
         if formula.sepiaStrength > 0.002 {
             let sepia = CIFilter.sepiaTone()
             sepia.inputImage = image
@@ -320,7 +508,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 image = blend(overlay: blurred, over: image, alpha: abs(formula.clarity) * 0.35)
             }
         }
-
         if formula.sharpness > 0.005 {
             let sharp = CIFilter.sharpenLuminance()
             sharp.inputImage = image
@@ -342,29 +529,31 @@ final class ImageProcessingEngine: @unchecked Sendable {
         // 14. Depth / Portrait Background Blur
         if formula.backgroundBlur > 0.01 {
             image = applyBackgroundBlur(
-                to: image,
-                extent: workingExtent,
-                strength: formula.backgroundBlur,
-                rawDataForDepth: rawDataForDepth,
-                originalExtent: originalExtent
+                to: image, extent: workingExtent, strength: formula.backgroundBlur,
+                rawDataForDepth: rawDataForDepth, originalExtent: originalExtent
             )
         }
 
-        // 15. CineStill Halation (Crimson/Orange Bloom Around Bright Lights)
+        // 15. Tilt-Shift Miniature Lens Blur
+        if !formula.tiltShift.isIdentity {
+            image = applyTiltShift(to: image, extent: workingExtent, settings: formula.tiltShift)
+        }
+
+        // 16. Halation, Light Leak, Artistic Texture Overlay (Bokeh/Sun/Rain)
         if formula.halation > 0.005 {
             image = applyHalation(to: image, extent: workingExtent, amount: formula.halation)
         }
-
-        // 16. Optical Light Leak Overlay
         if formula.lightLeakStyle != .none && formula.lightLeakIntensity > 0.005 {
             image = applyLightLeak(to: image, extent: workingExtent, style: formula.lightLeakStyle, intensity: formula.lightLeakIntensity)
         }
+        if formula.textureOverlayStyle != .none && formula.textureOverlayIntensity > 0.005 {
+            image = applyTextureOverlay(to: image, extent: workingExtent, style: formula.textureOverlayStyle, intensity: formula.textureOverlayIntensity)
+        }
 
-        // 17. Film Grain & Organic Vintage Film Dust
+        // 17. Film Grain & Film Dust
         if formula.grain > 0.005 {
             image = applyFilmGrain(to: image, extent: workingExtent, amount: formula.grain)
         }
-
         if formula.filmDust > 0.005 {
             image = applyFilmDust(to: image, extent: workingExtent, amount: formula.filmDust)
         }
@@ -381,12 +570,281 @@ final class ImageProcessingEngine: @unchecked Sendable {
         return image.cropped(to: workingExtent)
     }
 
-    // MARK: - Local Masking (Subject + Top Sky Linear Gradient)
+    // MARK: - Perspective Correction (Architecture Straighten)
+
+    private func applyPerspectiveCorrection(to image: CIImage, vertical: Double, horizontal: Double) -> CIImage {
+        let ext = image.extent
+        let w = ext.width
+        let h = ext.height
+        let vx = CGFloat(vertical) * w * 0.14
+        let hy = CGFloat(horizontal) * h * 0.14
+
+        let filter = CIFilter.perspectiveCorrection()
+        filter.inputImage = image
+        filter.topLeft = CGPoint(x: ext.minX + max(0, vx), y: ext.maxY - max(0, hy))
+        filter.topRight = CGPoint(x: ext.maxX - max(0, vx), y: ext.maxY - max(0, -hy))
+        filter.bottomLeft = CGPoint(x: ext.minX + max(0, -vx), y: ext.minY + max(0, hy))
+        filter.bottomRight = CGPoint(x: ext.maxX - max(0, -vx), y: ext.minY + max(0, -hy))
+
+        guard let corrected = filter.outputImage else { return image }
+        return corrected.transformed(by: CGAffineTransform(translationX: -corrected.extent.origin.x, y: -corrected.extent.origin.y))
+    }
+
+    // MARK: - Spot Healing Brush
+
+    private func applySpotHealing(to image: CIImage, extent: CGRect, points: [SpotHealPoint]) -> CIImage {
+        var current = image
+        let minSide = min(extent.width, extent.height)
+
+        for pt in points {
+            let cx = extent.minX + CGFloat(pt.normalizedX) * extent.width
+            let cy = extent.minY + (1.0 - CGFloat(pt.normalizedY)) * extent.height
+            let radius = max(8.0, CGFloat(pt.radiusFraction) * minSide)
+
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = current.clampedToExtent()
+            blur.radius = Float(radius * 0.85)
+            guard let smoothPatch = blur.outputImage?.cropped(to: extent) else { continue }
+
+            let mask = CIFilter.radialGradient()
+            mask.center = CGPoint(x: cx, y: cy)
+            mask.radius0 = Float(radius * 0.45)
+            mask.radius1 = Float(radius * 1.15)
+            mask.color0 = CIColor.white
+            mask.color1 = CIColor.black
+            guard let maskImg = mask.outputImage?.cropped(to: extent) else { continue }
+
+            let comp = CIFilter.blendWithMask()
+            comp.inputImage = smoothPatch
+            comp.backgroundImage = current
+            comp.maskImage = maskImg
+            if let out = comp.outputImage?.cropped(to: extent) {
+                current = out
+            }
+        }
+        return current
+    }
+
+    // MARK: - Vision Face Landmarks Portrait Retouch
+
+    private func applyVisionPortraitRetouch(to image: CIImage, extent: CGRect, settings: PortraitRetouchSettings) -> CIImage {
+        guard let cg = ciContext.createCGImage(image, from: extent) else { return image }
+        let req = VNDetectFaceLandmarksRequest()
+        try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        guard let faces = req.results, !faces.isEmpty else { return image }
+
+        var working = image
+
+        // 1. Skin Smooth & Rosy Tone inside Face bounding ellipses
+        if settings.skinSmooth > 0.005 || settings.rosySkin > 0.005 {
+            var smoothed = working
+            if settings.skinSmooth > 0.005 {
+                let nr = CIFilter.noiseReduction()
+                nr.inputImage = smoothed
+                nr.noiseLevel = Float(0.02 + settings.skinSmooth * 0.06)
+                nr.sharpness = 0.25
+                if let o = nr.outputImage?.cropped(to: extent) { smoothed = o }
+
+                let soft = CIFilter.gaussianBlur()
+                soft.inputImage = smoothed.clampedToExtent()
+                soft.radius = Float(1.5 + settings.skinSmooth * 3.8)
+                if let b = soft.outputImage?.cropped(to: extent) {
+                    smoothed = blend(overlay: b, over: smoothed, alpha: settings.skinSmooth * 0.45)
+                }
+            }
+            if settings.rosySkin > 0.005 {
+                let tint = CIFilter.temperatureAndTint()
+                tint.inputImage = smoothed
+                tint.neutral = CIVector(x: 6500, y: 0)
+                tint.targetNeutral = CIVector(x: CGFloat(6500 - settings.rosySkin * 450), y: CGFloat(settings.rosySkin * 24))
+                if let o = tint.outputImage?.cropped(to: extent) { smoothed = o }
+            }
+
+            for face in faces {
+                let bb = face.boundingBox
+                let cx = extent.minX + bb.midX * extent.width
+                let cy = extent.minY + bb.midY * extent.height
+                let rad = max(12.0, max(bb.width * extent.width, bb.height * extent.height) * 0.48)
+
+                let mask = CIFilter.radialGradient()
+                mask.center = CGPoint(x: cx, y: cy)
+                mask.radius0 = Float(rad * 0.45)
+                mask.radius1 = Float(rad)
+                mask.color0 = CIColor.white
+                mask.color1 = CIColor.black
+                if let mImg = mask.outputImage?.cropped(to: extent) {
+                    let comp = CIFilter.blendWithMask()
+                    comp.inputImage = smoothed
+                    comp.backgroundImage = working
+                    comp.maskImage = mImg
+                    if let out = comp.outputImage?.cropped(to: extent) { working = out }
+                }
+            }
+        }
+
+        // 2. Eye Brighten & Clarity Lift at Vision leftEye / rightEye landmarks
+        if settings.eyeBrighten > 0.005 {
+            let brightened: CIImage = {
+                let exp = CIFilter.exposureAdjust()
+                exp.inputImage = working
+                exp.ev = Float(settings.eyeBrighten * 0.55)
+                let base = exp.outputImage ?? working
+                let sh = CIFilter.sharpenLuminance()
+                sh.inputImage = base
+                sh.sharpness = Float(settings.eyeBrighten * 0.9)
+                return sh.outputImage?.cropped(to: extent) ?? base
+            }()
+
+            for face in faces {
+                let bb = face.boundingBox
+                let eyeRegions = [face.landmarks?.leftEye, face.landmarks?.rightEye].compactMap { $0 }
+                for eye in eyeRegions where eye.pointCount > 0 {
+                    let pts = eye.normalizedPoints
+                    let avgX = pts.reduce(0.0) { $0 + Double($1.x) } / Double(pts.count)
+                    let avgY = pts.reduce(0.0) { $0 + Double($1.y) } / Double(pts.count)
+                    let cx = extent.minX + (bb.origin.x + CGFloat(avgX) * bb.width) * extent.width
+                    let cy = extent.minY + (bb.origin.y + CGFloat(avgY) * bb.height) * extent.height
+                    let eyeRad = max(6.0, bb.width * extent.width * 0.14)
+
+                    let mask = CIFilter.radialGradient()
+                    mask.center = CGPoint(x: cx, y: cy)
+                    mask.radius0 = Float(eyeRad * 0.35)
+                    mask.radius1 = Float(eyeRad)
+                    mask.color0 = CIColor.white
+                    mask.color1 = CIColor.black
+                    if let mImg = mask.outputImage?.cropped(to: extent) {
+                        let comp = CIFilter.blendWithMask()
+                        comp.inputImage = brightened
+                        comp.backgroundImage = working
+                        comp.maskImage = mImg
+                        if let out = comp.outputImage?.cropped(to: extent) { working = out }
+                    }
+                }
+            }
+        }
+
+        return working
+    }
+
+    // MARK: - Tilt-Shift Miniature Lens Blur
+
+    private func applyTiltShift(to image: CIImage, extent: CGRect, settings: TiltShiftSettings) -> CIImage {
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = image.clampedToExtent()
+        blur.radius = Float(4.0 + settings.strength * 14.0)
+        guard let blurred = blur.outputImage?.cropped(to: extent) else { return image }
+
+        let centerY = extent.minY + (1.0 - CGFloat(settings.focusY)) * extent.height
+        let bandHalf = extent.height * 0.14
+
+        // Top blur mask
+        let topGrad = CIFilter.linearGradient()
+        topGrad.point0 = CGPoint(x: extent.midX, y: centerY + bandHalf * 2.2)
+        topGrad.point1 = CGPoint(x: extent.midX, y: centerY + bandHalf * 0.6)
+        topGrad.color0 = CIColor.white
+        topGrad.color1 = CIColor.black
+
+        // Bottom blur mask
+        let botGrad = CIFilter.linearGradient()
+        botGrad.point0 = CGPoint(x: extent.midX, y: centerY - bandHalf * 2.2)
+        botGrad.point1 = CGPoint(x: extent.midX, y: centerY - bandHalf * 0.6)
+        botGrad.color0 = CIColor.white
+        botGrad.color1 = CIColor.black
+
+        guard let topM = topGrad.outputImage?.cropped(to: extent),
+              let botM = botGrad.outputImage?.cropped(to: extent) else { return image }
+
+        let add = CIFilter.maximumCompositing()
+        add.inputImage = topM
+        add.backgroundImage = botM
+        guard let fullMask = add.outputImage?.cropped(to: extent) else { return image }
+
+        let comp = CIFilter.blendWithMask()
+        comp.inputImage = blurred
+        comp.backgroundImage = image
+        comp.maskImage = fullMask
+        return comp.outputImage?.cropped(to: extent) ?? image
+    }
+
+    // MARK: - Artistic Texture Overlays (Night Bokeh, Dappled Sunlight, Rain Glass)
+
+    private func applyTextureOverlay(to image: CIImage, extent: CGRect, style: TextureOverlayStyle, intensity: Double) -> CIImage {
+        let w = Int(max(240, min(800, extent.width)))
+        let h = Int(max(240, min(800, extent.height)))
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 1.0
+        fmt.opaque = false
+
+        let overlayUI = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { ctx in
+            let cg = ctx.cgContext
+            var seed: UInt64 = 123456789
+            func rand() -> CGFloat {
+                seed = (seed &* 6364136223846793005) &+ 1442695040888963407
+                return CGFloat((seed >> 33) & 0xFFFF) / 65535.0
+            }
+
+            switch style {
+            case .none:
+                break
+            case .nightBokeh:
+                let colors = [
+                    UIColor(red: 1.0, green: 0.78, blue: 0.35, alpha: 1),
+                    UIColor(red: 0.98, green: 0.42, blue: 0.56, alpha: 1),
+                    UIColor(red: 0.35, green: 0.85, blue: 0.98, alpha: 1),
+                    UIColor(red: 1.0, green: 0.92, blue: 0.74, alpha: 1)
+                ]
+                for i in 0..<28 {
+                    let r = CGFloat(w) * (0.025 + rand() * 0.085)
+                    let x = rand() * CGFloat(w)
+                    let y = rand() * CGFloat(h)
+                    let col = colors[i % colors.count].withAlphaComponent((0.12 + rand() * 0.28) * CGFloat(intensity))
+                    col.setFill()
+                    cg.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                }
+            case .dappledSunlight:
+                // Diagonal warm golden sunbeams across frame
+                cg.saveGState()
+                cg.rotate(by: -0.35)
+                for i in 0..<6 {
+                    let y = CGFloat(i) * CGFloat(h) * 0.22
+                    let beamH = CGFloat(h) * (0.06 + rand() * 0.07)
+                    UIColor(red: 1.0, green: 0.88, blue: 0.62, alpha: 0.26 * CGFloat(intensity)).setFill()
+                    cg.fill(CGRect(x: -CGFloat(w) * 0.3, y: y, width: CGFloat(w) * 1.8, height: beamH))
+                }
+                cg.restoreGState()
+            case .rainGlass:
+                // Delicate translucent glass rain droplets & streaks
+                for _ in 0..<65 {
+                    let x = rand() * CGFloat(w)
+                    let y = rand() * CGFloat(h)
+                    let r = 1.8 + rand() * 5.2
+                    UIColor(white: 1.0, alpha: (0.14 + rand() * 0.28) * CGFloat(intensity)).setFill()
+                    cg.fillEllipse(in: CGRect(x: x, y: y, width: r, height: r * (1.2 + rand() * 0.6)))
+                }
+            }
+        }
+
+        guard let oCG = overlayUI.cgImage else { return image }
+        var oCI = CIImage(cgImage: oCG)
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = oCI
+        blur.radius = style == .dappledSunlight ? 18.0 : (style == .nightBokeh ? 4.5 : 1.2)
+        if let b = blur.outputImage?.cropped(to: oCI.extent) { oCI = b }
+
+        oCI = oCI
+            .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(w), y: extent.height / CGFloat(h)))
+            .transformed(by: CGAffineTransform(translationX: extent.origin.x, y: extent.origin.y))
+
+        let screen = CIFilter.screenBlendMode()
+        screen.inputImage = oCI
+        screen.backgroundImage = image
+        return screen.outputImage?.cropped(to: extent) ?? image
+    }
+
+    // MARK: - Local Masking, Halation, Light Leak, Film Dust, Live Overlays
 
     private func applyLocalMasking(to image: CIImage, extent: CGRect, masking: LocalMaskingSettings) -> CIImage {
         var out = image
-
-        // A. Sky / Top Linear Gradient Mask
         if !masking.skyGradient.isIdentity {
             let gradedSky = applyMaskLayerGrades(to: out, adj: masking.skyGradient)
             let grad = CIFilter.linearGradient()
@@ -402,12 +860,9 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 if let blended = comp.outputImage { out = blended }
             }
         }
-
-        // B. Subject Mask (Vision Person Segmentation with Radial Center Fallback)
         if !masking.subject.isIdentity {
             let gradedSubject = applyMaskLayerGrades(to: out, adj: masking.subject)
             var subjectMask: CIImage? = nil
-
             if let cgImg = ciContext.createCGImage(out, from: extent) {
                 let req = VNGeneratePersonSegmentationRequest()
                 req.qualityLevel = .fast
@@ -420,7 +875,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
                     subjectMask = rawMask.transformed(by: CGAffineTransform(scaleX: sx, y: sy)).cropped(to: extent)
                 }
             }
-
             if subjectMask == nil {
                 let rad = CIFilter.radialGradient()
                 rad.center = CGPoint(x: extent.midX, y: extent.midY)
@@ -430,7 +884,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 rad.color1 = CIColor.black
                 subjectMask = rad.outputImage?.cropped(to: extent)
             }
-
             if let mask = subjectMask {
                 let comp = CIFilter.blendWithMask()
                 comp.inputImage = gradedSubject
@@ -439,28 +892,23 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 if let blended = comp.outputImage { out = blended }
             }
         }
-
         return out
     }
 
     private func applyMaskLayerGrades(to input: CIImage, adj: MaskLayerAdjustment) -> CIImage {
         var img = input
         if abs(adj.exposure) > 0.005 {
-            let f = CIFilter.exposureAdjust()
-            f.inputImage = img
-            f.ev = Float(adj.exposure)
+            let f = CIFilter.exposureAdjust(); f.inputImage = img; f.ev = Float(adj.exposure)
             if let o = f.outputImage { img = o }
         }
         if abs(adj.contrast) > 0.005 || abs(adj.saturation) > 0.005 {
-            let f = CIFilter.colorControls()
-            f.inputImage = img
+            let f = CIFilter.colorControls(); f.inputImage = img
             f.contrast = Float(max(0.3, 1.0 + adj.contrast * 0.45))
             f.saturation = Float(max(0.0, 1.0 + adj.saturation))
             if let o = f.outputImage { img = o }
         }
         if abs(adj.temperature) > 0.005 {
-            let f = CIFilter.temperatureAndTint()
-            f.inputImage = img
+            let f = CIFilter.temperatureAndTint(); f.inputImage = img
             f.neutral = CIVector(x: 6500, y: 0)
             f.targetNeutral = CIVector(x: CGFloat(6500.0 - adj.temperature * 2000.0), y: 0)
             if let o = f.outputImage { img = o }
@@ -468,10 +916,7 @@ final class ImageProcessingEngine: @unchecked Sendable {
         return img
     }
 
-    // MARK: - CineStill Halation, Light Leak & Film Dust
-
     private func applyHalation(to image: CIImage, extent: CGRect, amount: Double) -> CIImage {
-        // Isolate bright specular highlights > 0.80
         let clamp = CIFilter.colorMatrix()
         clamp.inputImage = image
         clamp.rVector = CIVector(x: 4.0, y: 0, z: 0, w: 0)
@@ -480,7 +925,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
         clamp.biasVector = CIVector(x: -3.2, y: -3.2, z: -3.2, w: 0)
         guard let hiOnly = clamp.outputImage?.cropped(to: extent) else { return image }
 
-        // Tint crimson/orange CineStill 800T red halo
         let tint = CIFilter.colorMatrix()
         tint.inputImage = hiOnly
         tint.rVector = CIVector(x: 1.0, y: 0.4, z: 0.2, w: 0)
@@ -501,14 +945,9 @@ final class ImageProcessingEngine: @unchecked Sendable {
     }
 
     private func applyLightLeak(to image: CIImage, extent: CGRect, style: LightLeakStyle, intensity: Double) -> CIImage {
-        let primary: CIColor
-        let secondary: CIColor
-        let startPt: CGPoint
-        let endPt: CGPoint
-
+        let primary: CIColor, secondary: CIColor, startPt: CGPoint, endPt: CGPoint
         switch style {
-        case .none:
-            return image
+        case .none: return image
         case .warmAmber:
             primary = CIColor(red: 1.0, green: 0.48, blue: 0.12, alpha: CGFloat(0.68 * intensity))
             secondary = CIColor(red: 1.0, green: 0.22, blue: 0.08, alpha: 0.0)
@@ -530,73 +969,50 @@ final class ImageProcessingEngine: @unchecked Sendable {
             startPt = CGPoint(x: extent.maxX, y: extent.maxY)
             endPt = CGPoint(x: extent.width * 0.32, y: extent.height * 0.30)
         }
-
         let grad = CIFilter.linearGradient()
-        grad.point0 = startPt
-        grad.point1 = endPt
-        grad.color0 = primary
-        grad.color1 = secondary
-
+        grad.point0 = startPt; grad.point1 = endPt; grad.color0 = primary; grad.color1 = secondary
         guard let leakCI = grad.outputImage?.cropped(to: extent) else { return image }
         let screen = CIFilter.screenBlendMode()
-        screen.inputImage = leakCI
-        screen.backgroundImage = image
+        screen.inputImage = leakCI; screen.backgroundImage = image
         return screen.outputImage?.cropped(to: extent) ?? image
     }
 
     private func applyFilmDust(to image: CIImage, extent: CGRect, amount: Double) -> CIImage {
         let w = Int(max(200, min(900, extent.width)))
         let h = Int(max(200, min(900, extent.height)))
-        let fmt = UIGraphicsImageRendererFormat.default()
-        fmt.scale = 1.0
-        fmt.opaque = false
-
+        let fmt = UIGraphicsImageRendererFormat.default(); fmt.scale = 1.0; fmt.opaque = false
         let dustUI = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { ctx in
             let cg = ctx.cgContext
-            let speckCount = Int(28 + amount * 95)
-            // Deterministic pseudo-random seed so preview doesn't flicker wildly during slider drags
             var seed: UInt64 = 987654321
             func nextRand() -> CGFloat {
                 seed = (seed &* 6364136223846793005) &+ 1442695040888963407
                 return CGFloat((seed >> 33) & 0xFFFF) / 65535.0
             }
-
-            for i in 0..<speckCount {
-                let x = nextRand() * CGFloat(w)
-                let y = nextRand() * CGFloat(h)
+            for i in 0..<Int(28 + amount * 95) {
+                let x = nextRand() * CGFloat(w), y = nextRand() * CGFloat(h)
                 let alpha = (0.18 + nextRand() * 0.42) * CGFloat(amount)
                 UIColor(white: 0.96, alpha: alpha).setFill()
                 UIColor(white: 0.94, alpha: alpha * 0.7).setStroke()
-
                 if i % 9 == 0 {
-                    // Subtle micro film scratch / hair
-                    let len = 4.0 + nextRand() * 14.0
-                    let angle = nextRand() * .pi * 2
-                    cg.setLineWidth(0.7)
-                    cg.move(to: CGPoint(x: x, y: y))
-                    cg.addLine(to: CGPoint(x: x + cos(angle) * len, y: y + sin(angle) * len))
-                    cg.strokePath()
+                    let len = 4.0 + nextRand() * 14.0, angle = nextRand() * .pi * 2
+                    cg.setLineWidth(0.7); cg.move(to: CGPoint(x: x, y: y))
+                    cg.addLine(to: CGPoint(x: x + cos(angle) * len, y: y + sin(angle) * len)); cg.strokePath()
                 } else {
                     let r = 0.6 + nextRand() * 1.8
                     cg.fillEllipse(in: CGRect(x: x, y: y, width: r, height: r))
                 }
             }
         }
-
         guard let dustCG = dustUI.cgImage else { return image }
         let dustCI = CIImage(cgImage: dustCG)
             .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(w), y: extent.height / CGFloat(h)))
             .transformed(by: CGAffineTransform(translationX: extent.origin.x, y: extent.origin.y))
         let screen = CIFilter.screenBlendMode()
-        screen.inputImage = dustCI
-        screen.backgroundImage = image
+        screen.inputImage = dustCI; screen.backgroundImage = image
         return screen.outputImage?.cropped(to: extent) ?? image
     }
 
-    // MARK: - Live Camera Overlays (Zebra Stripes & Focus Peaking)
-
     private func overlayZebraStripes(on image: CIImage, extent: CGRect) -> CIImage {
-        // Mask pixels where brightness > ~94%
         let lumaMask = CIFilter.colorMatrix()
         lumaMask.inputImage = image
         lumaMask.rVector = CIVector(x: 16, y: 16, z: 16, w: 0)
@@ -604,29 +1020,19 @@ final class ImageProcessingEngine: @unchecked Sendable {
         lumaMask.bVector = CIVector(x: 16, y: 16, z: 16, w: 0)
         lumaMask.biasVector = CIVector(x: -44.5, y: -44.5, z: -44.5, w: 0)
         guard let mask = lumaMask.outputImage?.cropped(to: extent) else { return image }
-
         let stripes = CIFilter.stripesGenerator()
         stripes.color0 = CIColor(red: 0.95, green: 0.25, blue: 0.20, alpha: 0.78)
         stripes.color1 = CIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0)
         stripes.width = 6
-        guard let pattern = stripes.outputImage?
-            .transformed(by: CGAffineTransform(rotationAngle: .pi / 4))
-            .cropped(to: extent) else { return image }
-
+        guard let pattern = stripes.outputImage?.transformed(by: CGAffineTransform(rotationAngle: .pi / 4)).cropped(to: extent) else { return image }
         let comp = CIFilter.blendWithMask()
-        comp.inputImage = pattern
-        comp.backgroundImage = image
-        comp.maskImage = mask
+        comp.inputImage = pattern; comp.backgroundImage = image; comp.maskImage = mask
         return comp.outputImage?.cropped(to: extent) ?? image
     }
 
     private func overlayFocusPeaking(on image: CIImage, extent: CGRect) -> CIImage {
-        let edges = CIFilter.edges()
-        edges.inputImage = image
-        edges.intensity = 6.5
+        let edges = CIFilter.edges(); edges.inputImage = image; edges.intensity = 6.5
         guard let edgeOut = edges.outputImage?.cropped(to: extent) else { return image }
-
-        // Map strong edges to bright emerald/gold focus peaking lines
         let tint = CIFilter.colorMatrix()
         tint.inputImage = edgeOut
         tint.rVector = CIVector(x: 0.0, y: 0.0, z: 0.0, w: 0)
@@ -634,115 +1040,91 @@ final class ImageProcessingEngine: @unchecked Sendable {
         tint.bVector = CIVector(x: 0.1, y: 0.3, z: 0.1, w: 0)
         tint.aVector = CIVector(x: 0.35, y: 0.55, z: 0.2, w: 0)
         guard let greenEdges = tint.outputImage else { return image }
-
         let comp = CIFilter.sourceOverCompositing()
-        comp.inputImage = greenEdges
-        comp.backgroundImage = image
+        comp.inputImage = greenEdges; comp.backgroundImage = image
         return comp.outputImage?.cropped(to: extent) ?? image
     }
 
     private func computeFastHistogram(from cgImage: CGImage) -> RGBHistogramData {
-        let w = 96
-        let h = 96
+        let w = 96, h = 96
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: srgbColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return .empty }
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgbColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return .empty }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        var r = [Double](repeating: 0, count: 64)
-        var g = [Double](repeating: 0, count: 64)
-        var b = [Double](repeating: 0, count: 64)
-        var l = [Double](repeating: 0, count: 64)
+        var r = [Double](repeating: 0, count: 64), g = [Double](repeating: 0, count: 64), b = [Double](repeating: 0, count: 64), l = [Double](repeating: 0, count: 64)
         for i in stride(from: 0, to: pixels.count, by: 4) {
             let rv = Int(pixels[i]), gv = Int(pixels[i + 1]), bv = Int(pixels[i + 2])
             let lv = Int(0.2126 * Double(rv) + 0.7152 * Double(gv) + 0.0722 * Double(bv))
-            r[min(63, rv / 4)] += 1
-            g[min(63, gv / 4)] += 1
-            b[min(63, bv / 4)] += 1
-            l[min(63, lv / 4)] += 1
+            r[min(63, rv / 4)] += 1; g[min(63, gv / 4)] += 1; b[min(63, bv / 4)] += 1; l[min(63, lv / 4)] += 1
         }
         let mx = max(1.0, max(r.max() ?? 1, max(g.max() ?? 1, max(b.max() ?? 1, l.max() ?? 1))))
-        return RGBHistogramData(
-            red: r.map { $0 / mx },
-            green: g.map { $0 / mx },
-            blue: b.map { $0 / mx },
-            luminance: l.map { $0 / mx }
-        )
+        return RGBHistogramData(red: r.map { $0 / mx }, green: g.map { $0 / mx }, blue: b.map { $0 / mx }, luminance: l.map { $0 / mx })
     }
 
-    // MARK: - Geometry (Crop, Rotate, Flip, Straighten)
+    private func computeRGBMeanStd(cgImage: CGImage) -> (meanR: Double, meanG: Double, meanB: Double, stdR: Double, stdG: Double, stdB: Double) {
+        let w = 64, h = 64
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgbColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return (0.5, 0.5, 0.5, 0.2, 0.2, 0.2)
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let n = Double(w * h)
+        var sR = 0.0, sG = 0.0, sB = 0.0, qR = 0.0, qG = 0.0, qB = 0.0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let r = Double(px[i]) / 255.0, g = Double(px[i + 1]) / 255.0, b = Double(px[i + 2]) / 255.0
+            sR += r; sG += g; sB += b
+            qR += r * r; qG += g * g; qB += b * b
+        }
+        let mR = sR / n, mG = sG / n, mB = sB / n
+        return (mR, mG, mB, sqrt(max(0.0001, qR / n - mR * mR)), sqrt(max(0.0001, qG / n - mG * mG)), sqrt(max(0.0001, qB / n - mB * mB)))
+    }
+
+    // MARK: - Geometry, Curves, GPU 3D Cube (HSL + SplitTone + Selective + Color Splash)
 
     private func applyCropAndTransform(_ input: CIImage, transform: CropTransform) -> CIImage {
         var img = input
-
         if transform.flipHorizontal || transform.flipVertical {
             let sx: CGFloat = transform.flipHorizontal ? -1 : 1
             let sy: CGFloat = transform.flipVertical ? -1 : 1
             let ext = img.extent
-            let t = CGAffineTransform(translationX: ext.midX, y: ext.midY)
-                .scaledBy(x: sx, y: sy)
-                .translatedBy(x: -ext.midX, y: -ext.midY)
+            let t = CGAffineTransform(translationX: ext.midX, y: ext.midY).scaledBy(x: sx, y: sy).translatedBy(x: -ext.midX, y: -ext.midY)
             img = img.transformed(by: t)
             img = img.transformed(by: CGAffineTransform(translationX: -img.extent.origin.x, y: -img.extent.origin.y))
         }
-
         let turns = ((transform.quarterTurns % 4) + 4) % 4
         if turns > 0 {
-            let radians = -CGFloat(turns) * (.pi / 2.0)
-            img = img.transformed(by: CGAffineTransform(rotationAngle: radians))
+            img = img.transformed(by: CGAffineTransform(rotationAngle: -CGFloat(turns) * (.pi / 2.0)))
             img = img.transformed(by: CGAffineTransform(translationX: -img.extent.origin.x, y: -img.extent.origin.y))
         }
-
         if abs(transform.straightenDegrees) > 0.1 {
             let rad = CGFloat(-transform.straightenDegrees) * .pi / 180.0
             let origSize = img.extent.size
             let rotated = img.transformed(by: CGAffineTransform(rotationAngle: rad))
-            let cosA = abs(cos(rad))
-            let sinA = abs(sin(rad))
-            let scale = max(1.0, (origSize.width * cosA + origSize.height * sinA) / max(1, origSize.width))
-            let cropW = origSize.width / scale
-            let cropH = origSize.height / scale
-            let cx = rotated.extent.midX - cropW / 2
-            let cy = rotated.extent.midY - cropH / 2
-            img = rotated.cropped(to: CGRect(x: cx, y: cy, width: cropW, height: cropH))
+            let scale = max(1.0, (origSize.width * abs(cos(rad)) + origSize.height * abs(sin(rad))) / max(1, origSize.width))
+            let cropW = origSize.width / scale, cropH = origSize.height / scale
+            img = rotated.cropped(to: CGRect(x: rotated.extent.midX - cropW / 2, y: rotated.extent.midY - cropH / 2, width: cropW, height: cropH))
             img = img.transformed(by: CGAffineTransform(translationX: -img.extent.origin.x, y: -img.extent.origin.y))
         }
-
         let nr = transform.normalizedRect
         if nr.origin.x > 0.002 || nr.origin.y > 0.002 || nr.width < 0.998 || nr.height < 0.998 {
-            let w = img.extent.width
-            let h = img.extent.height
-            let ciX = img.extent.origin.x + nr.origin.x * w
-            let ciW = max(16, nr.width * w)
-            let ciH = max(16, nr.height * h)
-            let ciY = img.extent.origin.y + (1.0 - nr.origin.y - nr.height) * h
-            let cropRect = CGRect(x: ciX, y: ciY, width: ciW, height: ciH).intersection(img.extent)
+            let w = img.extent.width, h = img.extent.height
+            let cropRect = CGRect(
+                x: img.extent.origin.x + nr.origin.x * w,
+                y: img.extent.origin.y + (1.0 - nr.origin.y - nr.height) * h,
+                width: max(16, nr.width * w),
+                height: max(16, nr.height * h)
+            ).intersection(img.extent)
             if !cropRect.isEmpty {
                 img = img.cropped(to: cropRect)
                 img = img.transformed(by: CGAffineTransform(translationX: -img.extent.origin.x, y: -img.extent.origin.y))
             }
         }
-
         return img
     }
 
-    // MARK: - Tone Curves
-
     private func applyToneCurve(_ input: CIImage, points: ToneCurvePoints) -> CIImage {
-        let f = CIFilter.toneCurve()
-        f.inputImage = input
-        f.point0 = CGPoint(x: 0.0, y: points.p0)
-        f.point1 = CGPoint(x: 0.25, y: points.p1)
-        f.point2 = CGPoint(x: 0.50, y: points.p2)
-        f.point3 = CGPoint(x: 0.75, y: points.p3)
-        f.point4 = CGPoint(x: 1.0, y: points.p4)
+        let f = CIFilter.toneCurve(); f.inputImage = input
+        f.point0 = CGPoint(x: 0.0, y: points.p0); f.point1 = CGPoint(x: 0.25, y: points.p1)
+        f.point2 = CGPoint(x: 0.50, y: points.p2); f.point3 = CGPoint(x: 0.75, y: points.p3); f.point4 = CGPoint(x: 1.0, y: points.p4)
         return f.outputImage ?? input
     }
 
@@ -750,44 +1132,35 @@ final class ImageProcessingEngine: @unchecked Sendable {
         let rCurved = curves.red.isIdentity ? input : applyToneCurve(input, points: curves.red)
         let gCurved = curves.green.isIdentity ? input : applyToneCurve(input, points: curves.green)
         let bCurved = curves.blue.isIdentity ? input : applyToneCurve(input, points: curves.blue)
-
-        let rOnly = isolateChannel(rCurved, r: 1, g: 0, b: 0)
-        let gOnly = isolateChannel(gCurved, r: 0, g: 1, b: 0)
-        let bOnly = isolateChannel(bCurved, r: 0, g: 0, b: 1)
-
         let rg = CIFilter.additionCompositing()
-        rg.inputImage = rOnly
-        rg.backgroundImage = gOnly
+        rg.inputImage = isolateChannel(rCurved, r: 1, g: 0, b: 0)
+        rg.backgroundImage = isolateChannel(gCurved, r: 0, g: 1, b: 0)
         guard let rgOut = rg.outputImage else { return input }
-
         let rgb = CIFilter.additionCompositing()
-        rgb.inputImage = bOnly
+        rgb.inputImage = isolateChannel(bCurved, r: 0, g: 0, b: 1)
         rgb.backgroundImage = rgOut
         return rgb.outputImage ?? input
     }
 
     private func isolateChannel(_ input: CIImage, r: CGFloat, g: CGFloat, b: CGFloat) -> CIImage {
-        let m = CIFilter.colorMatrix()
-        m.inputImage = input
-        m.rVector = CIVector(x: r, y: 0, z: 0, w: 0)
-        m.gVector = CIVector(x: 0, y: g, z: 0, w: 0)
-        m.bVector = CIVector(x: 0, y: 0, z: b, w: 0)
-        m.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        let m = CIFilter.colorMatrix(); m.inputImage = input
+        m.rVector = CIVector(x: r, y: 0, z: 0, w: 0); m.gVector = CIVector(x: 0, y: g, z: 0, w: 0)
+        m.bVector = CIVector(x: 0, y: 0, z: b, w: 0); m.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
         return m.outputImage ?? input
     }
-
-    // MARK: - 24x24x24 GPU Color Cube
 
     private func buildColorCubeData(
         hsl: HSLSettings,
         splitToning: SplitToning,
-        selective: SelectiveColorSettings
+        selective: SelectiveColorSettings,
+        colorSplash: ColorSplashSettings
     ) -> Data? {
         let dim = 24
         var cube = [Float](repeating: 0, count: dim * dim * dim * 4)
         let activeHSL = hsl.adjustments.filter { !$0.value.isZero }
         let hasSplit = !splitToning.isIdentity
         let hasSelective = !selective.isIdentity
+        let hasSplash = colorSplash.isEnabled
 
         let hiRGB = hasSplit ? hsvToRGB(h: splitToning.highlightHue / 360.0, s: 1.0, v: 1.0) : (0.0, 0.0, 0.0)
         let shRGB = hasSplit ? hsvToRGB(h: splitToning.shadowHue / 360.0, s: 1.0, v: 1.0) : (0.0, 0.0, 0.0)
@@ -799,7 +1172,6 @@ final class ImageProcessingEngine: @unchecked Sendable {
                 let gf = Double(gIndex) / Double(dim - 1)
                 for rIndex in 0..<dim {
                     let rf = Double(rIndex) / Double(dim - 1)
-
                     var (h, s, l) = rgbToHSL(r: rf, g: gf, b: bf)
                     let hueDeg = h * 360.0
 
@@ -807,9 +1179,8 @@ final class ImageProcessingEngine: @unchecked Sendable {
                         var dh = 0.0, ds = 0.0, dl = 0.0
                         for (channel, adj) in activeHSL {
                             let dist = circularHueDistance(hueDeg, channel.centerHueDegrees)
-                            let width = 46.0
-                            if dist < width {
-                                let w = smoothstep(1.0 - dist / width)
+                            if dist < 46.0 {
+                                let w = smoothstep(1.0 - dist / 46.0)
                                 dh += adj.hue * (28.0 / 360.0) * w
                                 ds += adj.saturation * w
                                 dl += adj.luminance * 0.28 * w
@@ -833,6 +1204,14 @@ final class ImageProcessingEngine: @unchecked Sendable {
                         }
                     }
 
+                    // Color Splash: preserve ONLY hues near targetHueDegrees, smoothly desaturate all else!
+                    if hasSplash {
+                        let dist = circularHueDistance(h * 360.0, colorSplash.targetHueDegrees)
+                        let tol = max(10.0, colorSplash.toleranceDegrees)
+                        let keepFactor = smoothstep(1.0 - min(1.0, dist / tol))
+                        s = s * keepFactor
+                    }
+
                     var (nr, ng, nb) = hslToRGB(h: h, s: s, l: l)
 
                     if hasSplit {
@@ -840,11 +1219,9 @@ final class ImageProcessingEngine: @unchecked Sendable {
                         let pivot = 0.5 - splitToning.balance * 0.28
                         let hiWeight = smoothstep(min(max((lum - pivot) / max(0.15, 1.0 - pivot), 0.0), 1.0)) * splitToning.highlightSaturation * 0.36
                         let shWeight = smoothstep(min(max((pivot - lum) / max(0.15, pivot), 0.0), 1.0)) * splitToning.shadowSaturation * 0.38
-
                         nr = nr * (1.0 - hiWeight) + (nr * 0.55 + hiRGB.0 * 0.45) * hiWeight
                         ng = ng * (1.0 - hiWeight) + (ng * 0.55 + hiRGB.1 * 0.45) * hiWeight
                         nb = nb * (1.0 - hiWeight) + (nb * 0.55 + hiRGB.2 * 0.45) * hiWeight
-
                         nr = nr * (1.0 - shWeight) + (nr * 0.50 + shRGB.0 * 0.50) * shWeight
                         ng = ng * (1.0 - shWeight) + (ng * 0.50 + shRGB.1 * 0.50) * shWeight
                         nb = nb * (1.0 - shWeight) + (nb * 0.50 + shRGB.2 * 0.50) * shWeight
@@ -861,83 +1238,44 @@ final class ImageProcessingEngine: @unchecked Sendable {
         return cube.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
-    // MARK: - Depth / Portrait Background Blur
-
-    private func applyBackgroundBlur(
-        to image: CIImage,
-        extent: CGRect,
-        strength: Double,
-        rawDataForDepth: Data?,
-        originalExtent: CGRect
-    ) -> CIImage {
-        let blurFilter = CIFilter.gaussianBlur()
-        blurFilter.inputImage = image.clampedToExtent()
-        blurFilter.radius = Float(3.0 + strength * 18.0)
+    private func applyBackgroundBlur(to image: CIImage, extent: CGRect, strength: Double, rawDataForDepth: Data?, originalExtent: CGRect) -> CIImage {
+        let blurFilter = CIFilter.gaussianBlur(); blurFilter.inputImage = image.clampedToExtent(); blurFilter.radius = Float(3.0 + strength * 18.0)
         guard let blurred = blurFilter.outputImage?.cropped(to: extent) else { return image }
-
         if let rawData = rawDataForDepth,
            let depthCI = CIImage(data: rawData, options: [.auxiliaryDisparity: true]) ?? CIImage(data: rawData, options: [.auxiliaryDepth: true]) {
-            let sx = extent.width / max(1, depthCI.extent.width)
-            let sy = extent.height / max(1, depthCI.extent.height)
-            let scaledMask = depthCI.transformed(by: CGAffineTransform(scaleX: sx, y: sy)).cropped(to: extent)
-            let blend = CIFilter.blendWithMask()
-            blend.inputImage = image
-            blend.backgroundImage = blurred
-            blend.maskImage = scaledMask
+            let scaledMask = depthCI.transformed(by: CGAffineTransform(scaleX: extent.width / max(1, depthCI.extent.width), y: extent.height / max(1, depthCI.extent.height))).cropped(to: extent)
+            let blend = CIFilter.blendWithMask(); blend.inputImage = image; blend.backgroundImage = blurred; blend.maskImage = scaledMask
             if let out = blend.outputImage { return out }
         }
-
         if let cgImg = ciContext.createCGImage(image, from: extent) {
-            let req = VNGeneratePersonSegmentationRequest()
-            req.qualityLevel = .balanced
-            req.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            let req = VNGeneratePersonSegmentationRequest(); req.qualityLevel = .balanced; req.outputPixelFormat = kCVPixelFormatType_OneComponent8
             try? VNImageRequestHandler(cgImage: cgImg, options: [:]).perform([req])
             if let maskBuffer = req.results?.first?.pixelBuffer {
                 let maskCI = CIImage(cvPixelBuffer: maskBuffer)
-                let sx = extent.width / max(1, maskCI.extent.width)
-                let sy = extent.height / max(1, maskCI.extent.height)
-                let scaledMask = maskCI.transformed(by: CGAffineTransform(scaleX: sx, y: sy)).cropped(to: extent)
-                let blend = CIFilter.blendWithMask()
-                blend.inputImage = image
-                blend.backgroundImage = blurred
-                blend.maskImage = scaledMask
+                let scaledMask = maskCI.transformed(by: CGAffineTransform(scaleX: extent.width / max(1, maskCI.extent.width), y: extent.height / max(1, maskCI.extent.height))).cropped(to: extent)
+                let blend = CIFilter.blendWithMask(); blend.inputImage = image; blend.backgroundImage = blurred; blend.maskImage = scaledMask
                 if let out = blend.outputImage { return out }
             }
         }
-
         return image
     }
 
-    // MARK: - Film Grain
-
     private func applyFilmGrain(to image: CIImage, extent: CGRect, amount: Double) -> CIImage {
         guard let noise = CIFilter.randomGenerator().outputImage?.cropped(to: extent) else { return image }
-        let monoNoise = CIFilter.colorMatrix()
-        monoNoise.inputImage = noise
-        monoNoise.rVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0)
-        monoNoise.gVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0)
-        monoNoise.bVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0)
-        monoNoise.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(amount * 0.20))
-
+        let monoNoise = CIFilter.colorMatrix(); monoNoise.inputImage = noise
+        monoNoise.rVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0); monoNoise.gVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0)
+        monoNoise.bVector = CIVector(x: 0.33, y: 0.33, z: 0.33, w: 0); monoNoise.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(amount * 0.20))
         guard let grainLayer = monoNoise.outputImage else { return image }
-        let comp = CIFilter.softLightBlendMode()
-        comp.inputImage = grainLayer
-        comp.backgroundImage = image
+        let comp = CIFilter.softLightBlendMode(); comp.inputImage = grainLayer; comp.backgroundImage = image
         return comp.outputImage?.cropped(to: extent) ?? image
     }
 
     private func blend(overlay: CIImage, over background: CIImage, alpha: Double) -> CIImage {
-        let matrix = CIFilter.colorMatrix()
-        matrix.inputImage = overlay
-        matrix.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0.0, min(1.0, alpha))))
+        let matrix = CIFilter.colorMatrix(); matrix.inputImage = overlay; matrix.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0.0, min(1.0, alpha))))
         guard let faded = matrix.outputImage else { return background }
-        let comp = CIFilter.sourceOverCompositing()
-        comp.inputImage = faded
-        comp.backgroundImage = background
+        let comp = CIFilter.sourceOverCompositing(); comp.inputImage = faded; comp.backgroundImage = background
         return comp.outputImage ?? background
     }
-
-    // MARK: - Color Math Helpers
 
     private func circularHueDistance(_ a: Double, _ b: Double) -> Double {
         let diff = abs(a - b).truncatingRemainder(dividingBy: 360.0)
@@ -945,15 +1283,11 @@ final class ImageProcessingEngine: @unchecked Sendable {
     }
 
     private func smoothstep(_ x: Double) -> Double {
-        let t = min(max(x, 0.0), 1.0)
-        return t * t * (3.0 - 2.0 * t)
+        let t = min(max(x, 0.0), 1.0); return t * t * (3.0 - 2.0 * t)
     }
 
     private func rgbToHSL(r: Double, g: Double, b: Double) -> (Double, Double, Double) {
-        let maxC = max(r, max(g, b))
-        let minC = min(r, min(g, b))
-        let l = (maxC + minC) * 0.5
-        let d = maxC - minC
+        let maxC = max(r, max(g, b)), minC = min(r, min(g, b)), l = (maxC + minC) * 0.5, d = maxC - minC
         if d < 0.00001 { return (0.0, 0.0, l) }
         let s = l > 0.5 ? d / (2.0 - maxC - minC) : d / (maxC + minC)
         var h: Double
@@ -966,32 +1300,21 @@ final class ImageProcessingEngine: @unchecked Sendable {
     private func hslToRGB(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
         if s < 0.00001 { return (l, l, l) }
         func hue2rgb(_ p: Double, _ q: Double, _ tIn: Double) -> Double {
-            var t = tIn
-            if t < 0 { t += 1 }
-            if t > 1 { t -= 1 }
+            var t = tIn; if t < 0 { t += 1 }; if t > 1 { t -= 1 }
             if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
             if t < 1.0 / 2.0 { return q }
             if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
             return p
         }
-        let q = l < 0.5 ? l * (1.0 + s) : l + s - l * s
-        let p = 2.0 * l - q
+        let q = l < 0.5 ? l * (1.0 + s) : l + s - l * s, p = 2.0 * l - q
         return (hue2rgb(p, q, h + 1.0 / 3.0), hue2rgb(p, q, h), hue2rgb(p, q, h - 1.0 / 3.0))
     }
 
     private func hsvToRGB(h: Double, s: Double, v: Double) -> (Double, Double, Double) {
-        let i = floor(h * 6.0)
-        let f = h * 6.0 - i
-        let p = v * (1.0 - s)
-        let q = v * (1.0 - f * s)
-        let t = v * (1.0 - (1.0 - f) * s)
+        let i = floor(h * 6.0), f = h * 6.0 - i, p = v * (1.0 - s), q = v * (1.0 - f * s), t = v * (1.0 - (1.0 - f) * s)
         switch Int(i) % 6 {
-        case 0: return (v, t, p)
-        case 1: return (q, v, p)
-        case 2: return (p, v, t)
-        case 3: return (p, q, v)
-        case 4: return (t, p, v)
-        default: return (v, p, q)
+        case 0: return (v, t, p); case 1: return (q, v, p); case 2: return (p, v, t)
+        case 3: return (p, q, v); case 4: return (t, p, v); default: return (v, p, q)
         }
     }
 }

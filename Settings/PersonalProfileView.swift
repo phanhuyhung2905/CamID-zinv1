@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import AVFoundation
 import Photos
+import PhotosUI
 
 struct PersonalProfileView: View {
     @ObservedObject var preferences: PreferencesStore
@@ -14,9 +15,12 @@ struct PersonalProfileView: View {
     @Query private var favoriteEntries: [FavoritePresetEntry]
     @Query(sort: \SavedEditProject.updatedAt, order: .reverse) private var savedProjects: [SavedEditProject]
     @Query private var lessonProgress: [LessonProgressEntry]
+    @Query(sort: \EditHistoryRecord.date, order: .reverse) private var editHistory: [EditHistoryRecord]
 
+    @StateObject private var vaultService = PrivateVaultService()
     @State private var showFavoritesSheet = false
     @State private var showCustomPresetsSheet = false
+    @State private var showVaultSheet = false
     @State private var showSettingsSheet = false
     @State private var showAboutSheet = false
 
@@ -31,6 +35,11 @@ struct PersonalProfileView: View {
 
     private var completedLessonsCount: Int {
         lessonProgress.filter { $0.isCompleted }.count
+    }
+
+    private var topUsedPresetName: String {
+        let counts = Dictionary(grouping: editHistory, by: { $0.presetUsed }).mapValues { $0.count }
+        return counts.max(by: { $0.value < $1.value })?.key ?? "Chưa có dữ liệu"
     }
 
     var body: some View {
@@ -75,8 +84,31 @@ struct PersonalProfileView: View {
                             statTile(value: "\(completedLessonsCount)/\(LearningContentData.allLessons.count)", title: "Bài học hoàn thành", icon: "book.fill") {}
                         }
 
+                        // Personal Photography Insights Card
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("THỐNG KÊ GU NHIẾP ẢNH CÁ NHÂN", systemImage: "chart.bar.fill")
+                                .font(.caption.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bộ màu dùng nhiều nhất").font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
+                                    Text(topUsedPresetName).font(.subheadline.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Tổng ảnh đã xuất").font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
+                                    Text("\(editHistory.count) ảnh").font(.subheadline.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .camIDCard(cornerRadius: 16)
+
                         // Menu Rows
                         VStack(spacing: 0) {
+                            menuRow(icon: "lock.shield.fill", title: "Kho Ảnh Riêng Tư (Face ID)", subtitle: "Bảo vệ ảnh nhạy cảm an toàn bằng Face ID / mật mã") {
+                                showVaultSheet = true
+                            }
+                            Divider().overlay(Color.white.opacity(0.08))
                             menuRow(icon: "heart.fill", title: "Bộ màu yêu thích", subtitle: "\(favoritePresets.count) bộ màu đã đánh dấu") {
                                 showFavoritesSheet = true
                             }
@@ -129,6 +161,9 @@ struct PersonalProfileView: View {
                         try? modelContext.save()
                     }
                 )
+            }
+            .sheet(isPresented: $showVaultSheet) {
+                PrivateVaultSheet(vault: vaultService, photoLibrary: photoLibrary)
             }
             .sheet(isPresented: $showSettingsSheet) {
                 CamIDSettingsSheet(preferences: preferences, photoLibrary: photoLibrary)
@@ -366,6 +401,8 @@ struct CamIDSettingsSheet: View {
                         }
                         Toggle("Luôn giữ nguyên ảnh gốc khi lưu", isOn: $preferences.preserveOriginalAlways)
                             .tint(CamIDTheme.champagneGold)
+                        Toggle("Xóa GPS & EXIF riêng tư khi xuất ảnh", isOn: $preferences.stripPrivacyMetadataOnExport)
+                            .tint(CamIDTheme.champagneGold)
                     }
                     .listRowBackground(CamIDTheme.surfaceElevated)
 
@@ -479,6 +516,142 @@ struct AboutCamIDSheet: View {
         HStack(alignment: .top, spacing: 8) {
             Circle().fill(CamIDTheme.champagneGold).frame(width: 6, height: 6).padding(.top, 6)
             Text(text).font(.caption).foregroundStyle(CamIDTheme.textSecondary)
+        }
+    }
+}
+
+// MARK: - Private Vault Sheet (Face ID / Touch ID Protected)
+
+struct PrivateVaultSheet: View {
+    @ObservedObject var vault: PrivateVaultService
+    @ObservedObject var photoLibrary: PhotoLibraryService
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var selectedItem: VaultPhotoItem? = nil
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+
+                if !vault.isUnlocked {
+                    VStack(spacing: 18) {
+                        Image(systemName: "faceid")
+                            .font(.system(size: 56))
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                        Text("Kho Ảnh Riêng Tư CamID")
+                            .font(.title3.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                        Text("Ảnh trong kho được lưu riêng trong vùng bảo mật ứng dụng và chỉ mở khóa bằng Face ID / Touch ID.")
+                            .font(.caption).foregroundStyle(CamIDTheme.textSecondary)
+                            .multilineTextAlignment(.center).padding(.horizontal, 28)
+                        if let err = vault.authErrorMessage {
+                            Text(err).font(.caption).foregroundStyle(CamIDTheme.dangerRed)
+                        }
+                        ChampagnePrimaryButton(title: "Mở khóa bằng Face ID", icon: "lock.open.fill") {
+                            vault.authenticateAndUnlock()
+                        }
+                        .frame(maxWidth: 240)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        PhotosPicker(selection: $pickerItems, maxSelectionCount: 10, matching: .images) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus.circle.fill")
+                                Text("Thêm ảnh vào Kho Riêng Tư")
+                                    .font(.caption.bold())
+                            }
+                            .foregroundStyle(CamIDTheme.deepBlack)
+                            .frame(maxWidth: .infinity).padding(.vertical, 11)
+                            .background(CamIDTheme.champagneGold, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .padding(.horizontal, 16)
+
+                        if vault.items.isEmpty {
+                            Spacer()
+                            Text("Kho riêng tư đang trống")
+                                .font(.subheadline).foregroundStyle(CamIDTheme.textSecondary)
+                            Spacer()
+                        } else {
+                            ScrollView {
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                                    ForEach(vault.items) { item in
+                                        if let data = vault.loadData(for: item),
+                                           let img = ImageUtilities.downsample(data: data, maxPixelSize: 320) {
+                                            Image(uiImage: img)
+                                                .resizable().scaledToFill()
+                                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 118, maxHeight: 118)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                .onTapGesture { selectedItem = item }
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                            }
+                        }
+                    }
+                    .padding(.top, 10)
+                }
+            }
+            .navigationTitle("Kho Riêng Tư")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if vault.isUnlocked {
+                        Button("Khóa lại") { vault.lock() }
+                            .foregroundStyle(CamIDTheme.textSecondary)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") {
+                        vault.lock()
+                        dismiss()
+                    }
+                    .foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+            .onChange(of: pickerItems) { _, items in
+                guard !items.isEmpty else { return }
+                Task {
+                    for it in items {
+                        if let data = try? await it.loadTransferable(type: Data.self) {
+                            vault.importPhotoData(data)
+                        }
+                    }
+                    pickerItems = []
+                }
+            }
+            .sheet(item: $selectedItem) { item in
+                NavigationStack {
+                    ZStack {
+                        CamIDTheme.deepBlack.ignoresSafeArea()
+                        if let d = vault.loadData(for: item), let ui = UIImage(data: d) {
+                            ZoomableImageView(image: ui)
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Xóa khỏi kho", role: .destructive) {
+                                vault.deleteItem(item)
+                                selectedItem = nil
+                            }
+                            .foregroundStyle(CamIDTheme.dangerRed)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Đóng") { selectedItem = nil }
+                                .foregroundStyle(CamIDTheme.champagneGold)
+                        }
+                    }
+                }
+                .preferredColorScheme(.dark)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            if !vault.isUnlocked {
+                vault.authenticateAndUnlock()
+            }
         }
     }
 }

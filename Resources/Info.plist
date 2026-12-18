@@ -51,6 +51,10 @@
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>CamID cần quyền lưu ảnh để xuất ảnh đã chỉnh sửa chất lượng cao vào Thư viện của bạn.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>CamID sử dụng quyền vị trí khi bạn xem thông tin tọa độ ảnh chụp trong mục Phân tích ảnh.</string>
+    <string>CamID sử dụng quyền vị trí để tính chính xác Giờ Vàng, Giờ Xanh thiên văn và xem tọa độ ảnh trong Phân tích ảnh.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CamID cần quyền Micro để thu âm khi quay video điện ảnh và nhận diện tiếng vỗ tay chụp ảnh tự động.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>CamID sử dụng Face ID để bảo vệ Kho Ảnh Riêng Tư của bạn an toàn tuyệt đối.</string>
 </dict>
 </plist>

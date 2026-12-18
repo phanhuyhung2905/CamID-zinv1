@@ -24,6 +24,9 @@ final class PreferencesStore: ObservableObject {
     @Published var hapticFeedbackEnabled: Bool {
         didSet { UserDefaults.standard.set(hapticFeedbackEnabled, forKey: "camid_haptics") }
     }
+    @Published var stripPrivacyMetadataOnExport: Bool {
+        didSet { UserDefaults.standard.set(stripPrivacyMetadataOnExport, forKey: "camid_strip_privacy_exif") }
+    }
 
     // In-app clipboard for Copy / Paste adjustment parameters between photos
     @Published var copiedRecipe: EditRecipeState? = nil
@@ -38,6 +41,7 @@ final class PreferencesStore: ObservableObject {
         self.defaultShowRuleOfThirds = ud.object(forKey: "camid_grid_thirds") as? Bool ?? true
         self.defaultShowHorizon = ud.object(forKey: "camid_grid_horizon") as? Bool ?? true
         self.hapticFeedbackEnabled = ud.object(forKey: "camid_haptics") as? Bool ?? true
+        self.stripPrivacyMetadataOnExport = ud.object(forKey: "camid_strip_privacy_exif") as? Bool ?? false
     }
 
     // MARK: - Local Project Image Directory (Non-Destructive Originals)

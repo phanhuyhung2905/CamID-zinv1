@@ -11,6 +11,8 @@ struct AdvancedColorRoomView: View {
         case curves = "Đường cong"
         case hsl = "HSL"
         case splitTone = "Chia tông"
+        case portraitRepair = "Chân dung & Phục hồi"
+        case optics = "Quang học & Splash"
         case masking = "Mặt nạ vùng"
         case selective = "Chọn lọc"
         case effects = "Phim & Hiệu ứng"
@@ -62,6 +64,10 @@ struct AdvancedColorRoomView: View {
                         hslSection
                     case .splitTone:
                         splitToneSection
+                    case .portraitRepair:
+                        portraitAndRepairSection
+                    case .optics:
+                        creativeOpticsSection
                     case .masking:
                         localMaskingSection
                     case .selective:
@@ -319,6 +325,110 @@ struct AdvancedColorRoomView: View {
         }
         .padding(12)
         .camIDCard(cornerRadius: 14)
+    }
+
+    // MARK: - Portrait AI Retouch, Dehaze, Noise Reduction & Perspective Correction
+
+    private var portraitAndRepairSection: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                Text("CHÂN DUNG TỰ NHIÊN (VISION AI)")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ParameterSliderRow(title: "Mịn da giữ chi tiết", value: $vm.recipe.manualFormula.portraitRetouch.skinSmooth, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.portraitRetouch.skinSmooth) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Làm sáng ánh mắt", value: $vm.recipe.manualFormula.portraitRetouch.eyeBrighten, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.portraitRetouch.eyeBrighten) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Tôn sắc da hồng hào", value: $vm.recipe.manualFormula.portraitRetouch.rosySkin, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.portraitRetouch.rosySkin) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
+            VStack(spacing: 10) {
+                Text("KHỬ SƯƠNG MÙ · KHỬ NHIỄU · NẮN PHỐI CẢNH")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ParameterSliderRow(title: "Khử sương mù (Dehaze)", value: $vm.recipe.manualFormula.dehaze, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.dehaze) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Khử nhiễu đêm (Denoise)", value: $vm.recipe.manualFormula.noiseReduction, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.noiseReduction) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Nắn phối cảnh dọc (Tòa nhà)", value: $vm.recipe.manualFormula.perspectiveVertical, range: -1...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.perspectiveVertical) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Nắn phối cảnh ngang", value: $vm.recipe.manualFormula.perspectiveHorizontal, range: -1...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.perspectiveHorizontal) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+        }
+    }
+
+    // MARK: - Creative Optics (Color Splash, Tilt-Shift, Bokeh/Sunlight/Rain Overlay)
+
+    private var creativeOpticsSection: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                Toggle("Giữ 1 Màu Duy Nhất (Color Splash)", isOn: $vm.recipe.manualFormula.colorSplash.isEnabled)
+                    .font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite).tint(CamIDTheme.champagneGold)
+                    .onChange(of: vm.recipe.manualFormula.colorSplash.isEnabled) { _, _ in vm.scheduleRender(immediate: true) }
+
+                if vm.recipe.manualFormula.colorSplash.isEnabled {
+                    HStack {
+                        Text("Màu được giữ lại").font(.caption).foregroundStyle(CamIDTheme.textSecondary)
+                        Spacer()
+                        Circle()
+                            .fill(Color(hue: vm.recipe.manualFormula.colorSplash.targetHueDegrees / 360.0, saturation: 0.9, brightness: 0.95))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+                    }
+                    ParameterSliderRow(title: "Góc màu giữ lại", value: $vm.recipe.manualFormula.colorSplash.targetHueDegrees, range: 0...360, defaultValue: 0, unitSuffix: "°", displayMultiplier: 1) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.colorSplash.targetHueDegrees) { _, _ in vm.scheduleRender() }
+                    ParameterSliderRow(title: "Độ rộng dải màu", value: $vm.recipe.manualFormula.colorSplash.toleranceDegrees, range: 10...70, defaultValue: 32, unitSuffix: "°", displayMultiplier: 1) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.colorSplash.toleranceDegrees) { _, _ in vm.scheduleRender() }
+                }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
+            VStack(spacing: 10) {
+                Text("ỐNG KÍNH TILT-SHIFT & PHỦ ÁNH SÁNG")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ParameterSliderRow(title: "Tilt-Shift (Thu nhỏ mô hình)", value: $vm.recipe.manualFormula.tiltShift.strength, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.tiltShift.strength) { _, _ in vm.scheduleRender() }
+                if vm.recipe.manualFormula.tiltShift.strength > 0.01 {
+                    ParameterSliderRow(title: "Vị trí dải nét Tilt-Shift", value: $vm.recipe.manualFormula.tiltShift.focusY, range: 0.15...0.85, defaultValue: 0.5, unitSuffix: "%") { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.tiltShift.focusY) { _, _ in vm.scheduleRender() }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(TextureOverlayStyle.allCases) { st in
+                            let sel = (vm.recipe.manualFormula.textureOverlayStyle == st)
+                            Button {
+                                vm.recipe.manualFormula.textureOverlayStyle = st
+                                if st != .none && vm.recipe.manualFormula.textureOverlayIntensity < 0.1 {
+                                    vm.recipe.manualFormula.textureOverlayIntensity = 0.65
+                                }
+                                vm.commitCurrentState()
+                                vm.scheduleRender(immediate: true)
+                            } label: {
+                                Text(st.rawValue)
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(sel ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(sel ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                            }
+                        }
+                    }
+                }
+                if vm.recipe.manualFormula.textureOverlayStyle != .none {
+                    ParameterSliderRow(title: "Cường độ ánh sáng phủ", value: $vm.recipe.manualFormula.textureOverlayIntensity, range: 0...1) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.textureOverlayIntensity) { _, _ in vm.scheduleRender() }
+                }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+        }
     }
 
     // MARK: - Local Masking (Subject + Sky Gradient)

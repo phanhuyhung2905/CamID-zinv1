@@ -78,33 +78,55 @@ enum ImageUtilities {
     }
 
     /// Encodes a UIImage into Data using the selected format and quality (0.5...1.0).
-    static func encode(_ image: UIImage, format: ExportImageFormat, quality: Double) -> Data? {
+    /// When `stripPrivacyMetadata` is true, guarantees zero GPS/EXIF metadata in the exported file.
+    static func encode(
+        _ image: UIImage,
+        format: ExportImageFormat,
+        quality: Double,
+        stripPrivacyMetadata: Bool = false,
+        sourceDataForEXIF: Data? = nil
+    ) -> Data? {
         let clampedQ = max(0.5, min(1.0, quality))
+        guard let cgImage = image.cgImage else {
+            return format == .png ? image.pngData() : image.jpegData(compressionQuality: clampedQ)
+        }
+
+        let uti: CFString
         switch format {
-        case .jpeg:
-            return image.jpegData(compressionQuality: clampedQ)
-        case .png:
-            return image.pngData()
-        case .heif:
-            guard let cgImage = image.cgImage else {
-                return image.jpegData(compressionQuality: clampedQ)
-            }
-            let mutableData = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(
-                mutableData,
-                UTType.heic.identifier as CFString,
-                1,
-                nil
-            ) else {
-                return image.jpegData(compressionQuality: clampedQ)
-            }
-            let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: clampedQ]
-            CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
-            if CGImageDestinationFinalize(dest) {
-                return mutableData as Data
-            }
+        case .jpeg: uti = UTType.jpeg.identifier as CFString
+        case .heif: uti = UTType.heic.identifier as CFString
+        case .png: uti = UTType.png.identifier as CFString
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, uti, 1, nil) else {
             return image.jpegData(compressionQuality: clampedQ)
         }
+
+        var props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: clampedQ
+        ]
+
+        if !stripPrivacyMetadata,
+           let raw = sourceDataForEXIF,
+           let src = CGImageSourceCreateWithData(raw as CFData, nil),
+           let origProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            if let exif = origProps[kCGImagePropertyExifDictionary] {
+                props[kCGImagePropertyExifDictionary] = exif
+            }
+            if let tiff = origProps[kCGImagePropertyTIFFDictionary] {
+                props[kCGImagePropertyTIFFDictionary] = tiff
+            }
+            if let gps = origProps[kCGImagePropertyGPSDictionary] {
+                props[kCGImagePropertyGPSDictionary] = gps
+            }
+        }
+
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        if CGImageDestinationFinalize(dest) {
+            return mutableData as Data
+        }
+        return image.jpegData(compressionQuality: clampedQ)
     }
 
     static func formattedFileSize(_ bytes: Int64) -> String {
