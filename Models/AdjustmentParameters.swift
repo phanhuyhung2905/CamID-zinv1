@@ -377,11 +377,41 @@ struct WatermarkSettings: Codable, Equatable, Hashable {
     var isEnabled: Bool = false
     var text: String = "CamID · ZIN"
     var showLogo: Bool = true
+    var useHandwrittenSignature: Bool = false
     var opacity: Double = 0.78
     var sizeScale: Double = 1.0
     var position: WatermarkPosition = .bottomRight
 
     static let disabled = WatermarkSettings()
+
+    init(
+        isEnabled: Bool = false,
+        text: String = "CamID · ZIN",
+        showLogo: Bool = true,
+        useHandwrittenSignature: Bool = false,
+        opacity: Double = 0.78,
+        sizeScale: Double = 1.0,
+        position: WatermarkPosition = .bottomRight
+    ) {
+        self.isEnabled = isEnabled
+        self.text = text
+        self.showLogo = showLogo
+        self.useHandwrittenSignature = useHandwrittenSignature
+        self.opacity = opacity
+        self.sizeScale = sizeScale
+        self.position = position
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? "CamID · ZIN"
+        showLogo = try c.decodeIfPresent(Bool.self, forKey: .showLogo) ?? true
+        useHandwrittenSignature = try c.decodeIfPresent(Bool.self, forKey: .useHandwrittenSignature) ?? false
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.78
+        sizeScale = try c.decodeIfPresent(Double.self, forKey: .sizeScale) ?? 1.0
+        position = try c.decodeIfPresent(WatermarkPosition.self, forKey: .position) ?? .bottomRight
+    }
 }
 
 struct FramingAndStampSettings: Codable, Equatable, Hashable {
@@ -404,6 +434,16 @@ enum TextureOverlayStyle: String, CaseIterable, Identifiable, Codable {
     case nightBokeh = "Bokeh đêm"
     case dappledSunlight = "Nắng xuyên lá"
     case rainGlass = "Mưa kính"
+
+    var id: String { rawValue }
+}
+
+enum VintageLensStyle: String, CaseIterable, Identifiable, Codable {
+    case none = "Không"
+    case anamorphicBlue = "Anamorphic Xanh"
+    case heliosSwirl = "Helios Xoáy"
+    case leicaGlow = "Leica Glow"
+    case lomoVignette = "Lomo Cổ Điển"
 
     var id: String { rawValue }
 }
@@ -484,6 +524,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var tiltShift: TiltShiftSettings = .identity
     var textureOverlayStyle: TextureOverlayStyle = .none
     var textureOverlayIntensity: Double = 0.0
+    var vintageLensStyle: VintageLensStyle = .none
+    var vintageLensIntensity: Double = 0.0
+    var motionBlurAmount: Double = 0.0
+    var motionBlurAngle: Double = 0.0
+    var zoomBlurAmount: Double = 0.0
 
     // Local Masking (Subject & Sky Gradient)
     var masking: LocalMaskingSettings = .identity
@@ -533,6 +578,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
         tiltShift: TiltShiftSettings = .identity,
         textureOverlayStyle: TextureOverlayStyle = .none,
         textureOverlayIntensity: Double = 0.0,
+        vintageLensStyle: VintageLensStyle = .none,
+        vintageLensIntensity: Double = 0.0,
+        motionBlurAmount: Double = 0.0,
+        motionBlurAngle: Double = 0.0,
+        zoomBlurAmount: Double = 0.0,
         masking: LocalMaskingSettings = .identity,
         curves: RGBToneCurves = .identity,
         hsl: HSLSettings = .empty,
@@ -573,6 +623,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
         self.tiltShift = tiltShift
         self.textureOverlayStyle = textureOverlayStyle
         self.textureOverlayIntensity = textureOverlayIntensity
+        self.vintageLensStyle = vintageLensStyle
+        self.vintageLensIntensity = vintageLensIntensity
+        self.motionBlurAmount = motionBlurAmount
+        self.motionBlurAngle = motionBlurAngle
+        self.zoomBlurAmount = zoomBlurAmount
         self.masking = masking
         self.curves = curves
         self.hsl = hsl
@@ -616,6 +671,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
         tiltShift = try c.decodeIfPresent(TiltShiftSettings.self, forKey: .tiltShift) ?? .identity
         textureOverlayStyle = try c.decodeIfPresent(TextureOverlayStyle.self, forKey: .textureOverlayStyle) ?? .none
         textureOverlayIntensity = try c.decodeIfPresent(Double.self, forKey: .textureOverlayIntensity) ?? 0
+        vintageLensStyle = try c.decodeIfPresent(VintageLensStyle.self, forKey: .vintageLensStyle) ?? .none
+        vintageLensIntensity = try c.decodeIfPresent(Double.self, forKey: .vintageLensIntensity) ?? 0
+        motionBlurAmount = try c.decodeIfPresent(Double.self, forKey: .motionBlurAmount) ?? 0
+        motionBlurAngle = try c.decodeIfPresent(Double.self, forKey: .motionBlurAngle) ?? 0
+        zoomBlurAmount = try c.decodeIfPresent(Double.self, forKey: .zoomBlurAmount) ?? 0
         masking = try c.decodeIfPresent(LocalMaskingSettings.self, forKey: .masking) ?? .identity
         curves = try c.decodeIfPresent(RGBToneCurves.self, forKey: .curves) ?? .identity
         hsl = try c.decodeIfPresent(HSLSettings.self, forKey: .hsl) ?? .empty
@@ -656,6 +716,9 @@ struct ColorFormula: Codable, Equatable, Hashable {
         !colorSplash.isEnabled &&
         tiltShift.isIdentity &&
         (textureOverlayStyle == .none || abs(textureOverlayIntensity) < 0.001) &&
+        (vintageLensStyle == .none || abs(vintageLensIntensity) < 0.001) &&
+        abs(motionBlurAmount) < 0.001 &&
+        abs(zoomBlurAmount) < 0.001 &&
         masking.isIdentity &&
         abs(monochromeStrength) < 0.001 &&
         abs(sepiaStrength) < 0.001 &&
@@ -704,6 +767,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
             tiltShift: tiltShift,
             textureOverlayStyle: textureOverlayStyle,
             textureOverlayIntensity: textureOverlayIntensity * t,
+            vintageLensStyle: vintageLensStyle,
+            vintageLensIntensity: vintageLensIntensity * t,
+            motionBlurAmount: motionBlurAmount * t,
+            motionBlurAngle: motionBlurAngle,
+            zoomBlurAmount: zoomBlurAmount * t,
             masking: masking,
             curves: curves.scaled(by: t),
             hsl: hsl.scaled(by: t),
@@ -749,6 +817,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
             tiltShift: manual.tiltShift.isIdentity ? tiltShift : manual.tiltShift,
             textureOverlayStyle: manual.textureOverlayStyle != .none ? manual.textureOverlayStyle : textureOverlayStyle,
             textureOverlayIntensity: max(0.0, min(1.0, textureOverlayIntensity + manual.textureOverlayIntensity)),
+            vintageLensStyle: manual.vintageLensStyle != .none ? manual.vintageLensStyle : vintageLensStyle,
+            vintageLensIntensity: max(0.0, min(1.0, vintageLensIntensity + manual.vintageLensIntensity)),
+            motionBlurAmount: max(0.0, min(1.0, motionBlurAmount + manual.motionBlurAmount)),
+            motionBlurAngle: abs(manual.motionBlurAmount) > 0.005 ? manual.motionBlurAngle : motionBlurAngle,
+            zoomBlurAmount: max(0.0, min(1.0, zoomBlurAmount + manual.zoomBlurAmount)),
             masking: manual.masking.isIdentity ? masking : manual.masking,
             curves: curves.combined(with: manual.curves),
             hsl: hsl.combined(with: manual.hsl),

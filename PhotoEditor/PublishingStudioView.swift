@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 
 struct FramingAndWatermarkPanel: View {
     @ObservedObject var vm: PhotoEditorViewModel
+    @ObservedObject private var signatureStore = SignatureStore.shared
+    @State private var showSignaturePad = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -84,18 +86,48 @@ struct FramingAndWatermarkPanel: View {
                         .onChange(of: vm.recipe.framing.watermark.isEnabled) { _, _ in vm.scheduleRender(immediate: true) }
 
                     if vm.recipe.framing.watermark.isEnabled {
-                        TextField("Tên chữ ký (VD: CamID · ZIN)", text: $vm.recipe.framing.watermark.text)
-                            .font(.caption)
-                            .padding(10)
-                            .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 10))
-                            .foregroundStyle(CamIDTheme.pureWhite)
-                            .onChange(of: vm.recipe.framing.watermark.text) { _, _ in vm.scheduleRender() }
-
-                        Toggle("Kèm biểu tượng logo ZIN", isOn: $vm.recipe.framing.watermark.showLogo)
-                            .font(.caption)
-                            .foregroundStyle(CamIDTheme.pureWhite)
+                        Toggle("Dùng chữ ký tay tự vẽ", isOn: $vm.recipe.framing.watermark.useHandwrittenSignature)
+                            .font(.caption.bold())
+                            .foregroundStyle(CamIDTheme.champagneGold)
                             .tint(CamIDTheme.champagneGold)
-                            .onChange(of: vm.recipe.framing.watermark.showLogo) { _, _ in vm.scheduleRender(immediate: true) }
+                            .onChange(of: vm.recipe.framing.watermark.useHandwrittenSignature) { _, useSig in
+                                if useSig && signatureStore.signatureImage == nil {
+                                    showSignaturePad = true
+                                }
+                                vm.scheduleRender(immediate: true)
+                            }
+
+                        if vm.recipe.framing.watermark.useHandwrittenSignature {
+                            HStack(spacing: 10) {
+                                if let sig = signatureStore.signatureImage {
+                                    Image(uiImage: sig)
+                                        .resizable().scaledToFit()
+                                        .frame(height: 36)
+                                        .padding(6)
+                                        .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                Button(signatureStore.signatureImage == nil ? "Vẽ chữ ký tay ngay" : "Ký lại chữ ký mới") {
+                                    showSignaturePad = true
+                                }
+                                .font(.caption.bold())
+                                .foregroundStyle(CamIDTheme.deepBlack)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(CamIDTheme.champagneGold, in: Capsule())
+                            }
+                        } else {
+                            TextField("Tên chữ ký (VD: CamID · ZIN)", text: $vm.recipe.framing.watermark.text)
+                                .font(.caption)
+                                .padding(10)
+                                .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                                .onChange(of: vm.recipe.framing.watermark.text) { _, _ in vm.scheduleRender() }
+
+                            Toggle("Kèm biểu tượng logo ZIN", isOn: $vm.recipe.framing.watermark.showLogo)
+                                .font(.caption)
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                                .tint(CamIDTheme.champagneGold)
+                                .onChange(of: vm.recipe.framing.watermark.showLogo) { _, _ in vm.scheduleRender(immediate: true) }
+                        }
 
                         Picker("Vị trí chữ ký", selection: $vm.recipe.framing.watermark.position) {
                             ForEach(WatermarkPosition.allCases) { pos in
@@ -130,6 +162,12 @@ struct FramingAndWatermarkPanel: View {
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
+        }
+        .sheet(isPresented: $showSignaturePad) {
+            HandwrittenSignaturePadSheet {
+                vm.recipe.framing.watermark.useHandwrittenSignature = true
+                vm.scheduleRender(immediate: true)
+            }
         }
     }
 }

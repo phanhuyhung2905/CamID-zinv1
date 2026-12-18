@@ -41,8 +41,6 @@
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>
-        <string>UIInterfaceOrientationLandscapeLeft</string>
-        <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSCameraUsageDescription</key>
     <string>CamID cần quyền truy cập Máy ảnh để chụp ảnh chuyên nghiệp với các thông số ISO, tốc độ màn trập, lấy nét và cân bằng trắng.</string>

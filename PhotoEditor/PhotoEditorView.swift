@@ -24,6 +24,7 @@ struct PhotoEditorView: View {
     @State private var showCreatePresetSheet = false
     @State private var showPublishingStudio = false
     @State private var showCreativeStudios = false
+    @State private var showAIStudioTools = false
     @State private var showAISuggestionsSheet = false
     @State private var isSpotHealingMode = false
     @State private var projectTitleInput = ""
@@ -151,6 +152,9 @@ struct PhotoEditorView: View {
         .sheet(isPresented: $showCreativeStudios) {
             CreativeStudiosSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
         }
+        .sheet(isPresented: $showAIStudioTools) {
+            AIStudioAndToolsSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
+        }
         .sheet(isPresented: $showAISuggestionsSheet) {
             aiAutoMatchSheet
         }
@@ -225,6 +229,32 @@ struct PhotoEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
                             Text("Điện ảnh, Hoài cổ, Trong trẻo, Hàn Quốc, Nhật Bản, Đen trắng...")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(CamIDTheme.textMuted)
+                    }
+                    .padding(14)
+                    .camIDCard(cornerRadius: 18)
+                }
+
+                // Quick AI Cutout, ID Photo, Magazine Text, Video Frame, Privacy Blur & Album Sync Studio
+                Button {
+                    showAIStudioTools = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.and.background.dotted")
+                            .font(.title3)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .frame(width: 44, height: 44)
+                            .background(CamIDTheme.champagneGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phòng AI · Tách Nền · Ảnh Thẻ · Tách Ảnh Video")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Tách PNG, Ảnh thẻ 3×4/4×6, Chữ sau người, Che riêng tư, Dải phim 35mm & Đồng bộ bộ ảnh")
                                 .font(.caption2)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -621,6 +651,10 @@ struct PhotoEditorView: View {
                     vm.commitCurrentState()
                     vm.scheduleRender(immediate: true)
                     preferences.triggerHaptic(.medium)
+                }
+
+                utilityPill(icon: "person.and.background.dotted", title: "Tách nền & AI Pro", isActive: false) {
+                    showAIStudioTools = true
                 }
 
                 utilityPill(

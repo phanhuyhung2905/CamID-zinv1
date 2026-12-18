@@ -188,38 +188,53 @@ struct AutoShootReviewSheet: View {
                         .padding(.bottom, 12)
                     }
 
-                    // Bottom Action Bar (Boomerang + Save Selected)
+                    // Bottom Action Bar (Boomerang + GIF + Action Sequence + Save Selected)
                     VStack(spacing: 8) {
                         if shots.count >= 2 {
-                            Button {
-                                exportBoomerang()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if isExportingBoomerang {
-                                        ProgressView()
-                                            .tint(CamIDTheme.champagneGold)
-                                            .scaleEffect(0.85)
-                                    } else {
-                                        Image(systemName: "infinity")
-                                            .font(.system(size: 14, weight: .bold))
+                            HStack(spacing: 6) {
+                                Button { exportBoomerang() } label: {
+                                    HStack(spacing: 4) {
+                                        if isExportingBoomerang {
+                                            ProgressView().tint(CamIDTheme.champagneGold).scaleEffect(0.75)
+                                        } else {
+                                            Image(systemName: "infinity")
+                                        }
+                                        Text("Boomerang")
                                     }
-                                    Text(
-                                        isExportingBoomerang
-                                        ? "Đang dựng video Boomerang mượt..."
-                                        : (keepCount >= 2 ? "Tạo Video Boomerang từ \(keepCount) ảnh đang chọn" : "Tạo Video Boomerang từ chuỗi \(shots.count) ảnh")
-                                    )
-                                    .font(.caption.bold())
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                    .background(CamIDTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 0.9))
                                 }
-                                .foregroundStyle(CamIDTheme.champagneGold)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(CamIDTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 1)
-                                )
+                                .disabled(isExportingBoomerang)
+
+                                Button { exportGIF() } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "photo.stack")
+                                        Text("Xuất GIF")
+                                    }
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                    .background(CamIDTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8))
+                                }
+                                .disabled(isExportingBoomerang)
+
+                                Button { exportActionSequence() } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "figure.run")
+                                        Text("Chuỗi chuyển động")
+                                    }
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                    .background(CamIDTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8))
+                                }
+                                .disabled(isExportingBoomerang)
                             }
-                            .disabled(isExportingBoomerang)
                         }
 
                         ChampagnePrimaryButton(
@@ -299,13 +314,12 @@ struct AutoShootReviewSheet: View {
 
     private func exportBoomerang() {
         guard !isExportingBoomerang else { return }
-        let sourceShots: [CapturedAutoShot]
         let chosen = shots.filter { selectedIDs.contains($0.id) }
-        sourceShots = chosen.count >= 2 ? chosen : shots
+        let sourceShots = chosen.count >= 2 ? chosen : shots
         guard sourceShots.count >= 2 else { return }
 
         isExportingBoomerang = true
-        boomerangStatus = nil
+        boomerangStatus = "Đang dựng video Boomerang..."
         let rawDatas = sourceShots.map { $0.imageData }
 
         Task {
@@ -321,6 +335,69 @@ struct AutoShootReviewSheet: View {
                     boomerangStatus = "Đã lưu video Boomerang vào Thư viện Ảnh!"
                 case .failure(let err):
                     boomerangStatus = "Lỗi Boomerang: \(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func exportGIF() {
+        guard !isExportingBoomerang else { return }
+        let chosen = shots.filter { selectedIDs.contains($0.id) }
+        let sourceShots = chosen.count >= 2 ? chosen : shots
+        guard sourceShots.count >= 2 else { return }
+
+        isExportingBoomerang = true
+        boomerangStatus = "Đang xuất ảnh động GIF..."
+        let rawDatas = sourceShots.map { $0.imageData }
+
+        Task {
+            let frames: [UIImage] = await Task.detached(priority: .userInitiated) {
+                rawDatas.compactMap { ImageUtilities.downsample(data: $0, maxPixelSize: 720) }
+            }.value
+            let res = await GIFAndActionExporter.exportGIFToPhotos(frames: frames, fps: 8.0)
+            await MainActor.run {
+                isExportingBoomerang = false
+                switch res {
+                case .success:
+                    boomerangStatus = "Đã lưu Ảnh động GIF vào Thư viện Ảnh!"
+                case .failure(let err):
+                    boomerangStatus = "Lỗi xuất GIF: \(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func exportActionSequence() {
+        guard !isExportingBoomerang else { return }
+        let chosen = shots.filter { selectedIDs.contains($0.id) }
+        let sourceShots = chosen.count >= 2 ? chosen : shots
+        guard sourceShots.count >= 2 else { return }
+
+        isExportingBoomerang = true
+        boomerangStatus = "Đang ghép chuỗi chuyển động vào 1 bức ảnh..."
+        let rawDatas = sourceShots.map { $0.imageData }
+
+        Task {
+            let mergedData: Data? = await Task.detached(priority: .userInitiated) {
+                let frames = rawDatas.compactMap { ImageUtilities.downsample(data: $0, maxPixelSize: 1600) }
+                guard let merged = GIFAndActionExporter.synthesizeActionSequence(frames: frames) else { return nil }
+                return merged.jpegData(compressionQuality: 0.95)
+            }.value
+
+            if let data = mergedData {
+                let res = await PhotoLibraryService().saveNewPhotoData(data)
+                await MainActor.run {
+                    isExportingBoomerang = false
+                    if case .success = res {
+                        boomerangStatus = "Đã lưu ảnh Chuỗi Chuyển Động vào Thư viện!"
+                    } else {
+                        boomerangStatus = "Không thể lưu ảnh Chuỗi Chuyển Động."
+                    }
+                }
+            } else {
+                await MainActor.run {
+                    isExportingBoomerang = false
+                    boomerangStatus = "Không thể ghép chuỗi chuyển động."
                 }
             }
         }

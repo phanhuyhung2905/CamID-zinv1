@@ -100,6 +100,42 @@ struct CameraLensOption: Identifiable, Hashable {
     let position: AVCaptureDevice.Position
 }
 
+enum PhysicalCameraOrientation: String, Equatable {
+    case portrait = "Dọc"
+    case landscapeLeft = "Ngang trái"
+    case landscapeRight = "Ngang phải"
+    case portraitUpsideDown = "Ngược"
+
+    var isLandscape: Bool { self == .landscapeLeft || self == .landscapeRight }
+
+    var videoRotationAngle: CGFloat {
+        switch self {
+        case .portrait: return 90
+        case .landscapeLeft: return 0
+        case .landscapeRight: return 180
+        case .portraitUpsideDown: return 270
+        }
+    }
+
+    var hudRotationDegrees: Double {
+        switch self {
+        case .portrait: return 0
+        case .landscapeLeft: return 90
+        case .landscapeRight: return -90
+        case .portraitUpsideDown: return 180
+        }
+    }
+
+    func cgOrientation(isFront: Bool) -> CGImagePropertyOrientation {
+        switch self {
+        case .portrait: return isFront ? .leftMirrored : .right
+        case .landscapeLeft: return isFront ? .downMirrored : .up
+        case .landscapeRight: return isFront ? .upMirrored : .down
+        case .portraitUpsideDown: return isFront ? .rightMirrored : .left
+        }
+    }
+}
+
 private final class LiveFrameBridge: @unchecked Sendable {
     let lock = NSLock()
     var isProcessingFrame: Bool = false
@@ -112,15 +148,28 @@ private final class LiveFrameBridge: @unchecked Sendable {
     var activeAIAutoBeautify: Bool = false
     var isAnalyzingAIScene: Bool = false
     var lastAISceneTime: Date = .distantPast
+    var activePhysicalOrientation: PhysicalCameraOrientation = .portrait
+
+    // Hand Gesture Shutter & 3x Focus Loupe
+    var activeHandGestureShutter: Bool = false
+    var isDetectingHand: Bool = false
+    var lastHandCheckTime: Date = .distantPast
+    var lastHandTriggerTime: Date = .distantPast
+    var activeFocusLoupe: Bool = false
+
+    // Night Stack Pro (6-frame aligned low-light merge)
+    var capturingNightStack: Bool = false
+    var nightStackTargetFrames: Int = 6
+    var nightStackFrames: [UIImage] = []
 
     // Long Exposure
     var capturingLongExp: Bool = false
     var longExpTargetFrames: Int = 0
     var longExpBuffers: [CVPixelBuffer] = []
 
-    // Turbo Auto-Shoot (Direct high-speed video stream capture — up to 10 shots/sec!)
+    // Turbo Auto-Shoot (Direct high-speed video stream capture — custom 1..100 shots!)
     var turboAutoShooting: Bool = false
-    var turboTargetCount: Int = 5
+    var turboTargetCount: Int = 8
     var turboMinInterval: TimeInterval = 0.14
     var turboLastShotTime: Date = .distantPast
     var turboCapturedFrames: [UIImage] = []
@@ -241,8 +290,25 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var lastCapturedData: Data? = nil
     @Published var captureFeedback: String? = nil
 
-    // Horizon Level
+    // Horizon Level, Physical Landscape Orientation & Flatlay 3D Level
     @Published private(set) var horizonRollRadians: Double = 0.0
+    @Published private(set) var physicalOrientation: PhysicalCameraOrientation = .portrait
+    @Published private(set) var flatlayGravityX: Double = 0.0
+    @Published private(set) var flatlayGravityY: Double = 0.0
+    @Published private(set) var isFlatlayLevelActive: Bool = false
+
+    // New Pro Camera Tools: Pose Guide, Gesture Shutter, Night Stack, Document Scan, 3x Loupe, Floating/Volume Shutter
+    @Published var activePoseGuide: CameraPoseGuide = .none
+    @Published var handGestureShutterEnabled: Bool = false
+    @Published var nightStackEnabled: Bool = false
+    @Published private(set) var isCapturingNightStack: Bool = false
+    @Published var documentScanEnabled: Bool = false
+    @Published var focusLoupeEnabled: Bool = false
+    @Published private(set) var focusLoupeImage: UIImage? = nil
+    @Published var floatingShutterEnabled: Bool = false
+    @Published var volumeShutterEnabled: Bool = true
+
+    var hudRotationDegrees: Double { physicalOrientation.hudRotationDegrees }
 
     // Private queues & capture plumbing
     private let sessionQueue = DispatchQueue(label: "com.camid.camera.session")
@@ -296,6 +362,9 @@ final class CameraService: NSObject, ObservableObject {
         frameBridge.activeShowHistogram = showLiveHistogram
         frameBridge.activeIsFront = isFrontCamera
         frameBridge.activeAIAutoBeautify = aiAutoBeautifyEnabled
+        frameBridge.activeHandGestureShutter = handGestureShutterEnabled
+        frameBridge.activeFocusLoupe = focusLoupeEnabled
+        frameBridge.activePhysicalOrientation = physicalOrientation
         frameBridge.lock.unlock()
 
         if !aiAutoBeautifyEnabled {
@@ -304,6 +373,9 @@ final class CameraService: NSObject, ObservableObject {
         }
         if !needsLiveProcessedOverlay {
             liveProcessedFrame = nil
+        }
+        if !focusLoupeEnabled {
+            focusLoupeImage = nil
         }
     }
 
@@ -367,7 +439,33 @@ final class CameraService: NSObject, ObservableObject {
         motionManager.deviceMotionUpdateInterval = 0.06
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            self.horizonRollRadians = atan2(motion.gravity.x, -motion.gravity.y)
+            let gx = motion.gravity.x
+            let gy = motion.gravity.y
+            let gz = motion.gravity.z
+
+            self.horizonRollRadians = atan2(gx, -gy)
+            self.flatlayGravityX = gx
+            self.flatlayGravityY = gy
+            self.isFlatlayLevelActive = abs(gz) > 0.78
+
+            // Detect real physical Portrait / Landscape orientation even when iOS Rotation Lock is enabled!
+            if abs(gz) < 0.76 {
+                let detected: PhysicalCameraOrientation
+                if abs(gx) > abs(gy) + 0.14 {
+                    detected = gx < 0 ? .landscapeLeft : .landscapeRight
+                } else if abs(gy) > abs(gx) + 0.14 {
+                    detected = gy < 0 ? .portrait : .portraitUpsideDown
+                } else {
+                    detected = self.physicalOrientation
+                }
+                if detected != self.physicalOrientation {
+                    self.physicalOrientation = detected
+                    self.frameBridge.lock.lock()
+                    self.frameBridge.activePhysicalOrientation = detected
+                    self.frameBridge.lock.unlock()
+                }
+            }
+
             let rr = motion.rotationRate
             let mag = sqrt(rr.x * rr.x + rr.y * rr.y + rr.z * rr.z)
             self.latestGyroMagnitude = mag
@@ -932,6 +1030,8 @@ final class CameraService: NSObject, ObservableObject {
             startHandheldLongExposure(seconds: longExposureSeconds)
         } else if autoShootEnabled {
             startTurboAutoShootSession()
+        } else if nightStackEnabled {
+            startNightStackCapture()
         } else if hdrBracketingEnabled && supportsHDRBracketing {
             fireHDR3FrameBracketShot()
         } else {
@@ -939,11 +1039,62 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - TURBO Auto-Shoot (10x Faster Direct Video Stream Capture + AI Smart Scoring!)
+    // MARK: - Night Stack Pro (6-Frame Handheld Aligned Low-Light Noise Reduction)
+
+    private func startNightStackCapture() {
+        guard isSessionRunning, !isCapturingNightStack else { return }
+        isCapturingNightStack = true
+        isCapturing = true
+        captureFeedback = "Chụp Đêm Chồng Khung · Giữ yên tay 1 giây..."
+
+        frameBridge.lock.lock()
+        frameBridge.nightStackFrames = []
+        frameBridge.nightStackTargetFrames = 6
+        frameBridge.capturingNightStack = true
+        frameBridge.lock.unlock()
+    }
+
+    private func finishNightStack(frames: [UIImage]) {
+        let formula = effectiveLiveFormula
+        let cropRatio = aspectMask.cropRatio
+        let library = photoLibrary
+
+        captureFeedback = "Đang căn chỉnh chống rung & khử nhiễu \(frames.count) khung..."
+        Task.detached(priority: .userInitiated) {
+            guard var merged = NightStackProcessor.merge(frames: frames) else {
+                await MainActor.run { [weak self] in
+                    self?.isCapturingNightStack = false
+                    self?.isCapturing = false
+                }
+                return
+            }
+            if let r = cropRatio { merged = ImageProcessingEngine.shared.cropImage(merged, toAspectRatio: r) }
+            if let f = formula, !f.isIdentity {
+                merged = ImageProcessingEngine.shared.render(sourceImage: merged, formula: f, transform: .identity, applyTransform: false)
+            }
+            let data = merged.jpegData(compressionQuality: 0.95)
+            await MainActor.run { [weak self] in
+                self?.isCapturingNightStack = false
+                self?.isCapturing = false
+                self?.lastCapturedImage = merged
+                self?.lastCapturedData = data
+            }
+            if let data, let library {
+                let res = await library.saveNewPhotoData(data)
+                await MainActor.run { [weak self] in
+                    if case .success = res {
+                        self?.captureFeedback = "Đã ghép & lưu ảnh Chụp Đêm Chồng Khung sắc nét!"
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - TURBO Auto-Shoot (Custom 1..100 Shots + AI Smart Scoring!)
 
     private func startTurboAutoShootSession() {
         guard isSessionRunning else { return }
-        let target = max(2, min(30, autoShootTargetCount))
+        let target = max(1, min(100, autoShootTargetCount))
         let minInterval = max(0.08, autoShootInterval)
 
         isAutoShooting = true
@@ -1110,8 +1261,12 @@ final class CameraService: NSObject, ObservableObject {
         captureFeedback = "Đang chụp HDR 3 mức sáng (-1.5 / 0 / +1.5 EV)..."
 
         let output = photoOutput
+        let rotAngle = physicalOrientation.videoRotationAngle
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if let conn = output.connection(with: .video), conn.isVideoRotationAngleSupported(rotAngle) {
+                conn.videoRotationAngle = rotAngle
+            }
             let evs: [Float] = [-1.5, 0.0, 1.5]
             let bracketed = evs.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
             let settings = AVCapturePhotoBracketSettings(
@@ -1141,7 +1296,13 @@ final class CameraService: NSObject, ObservableObject {
         }
 
         let mOut = movieFileOutput
-        sessionQueue.async { if !mOut.isRecording { mOut.startRecording(to: outURL, recordingDelegate: self) } }
+        let rotAngle = physicalOrientation.videoRotationAngle
+        sessionQueue.async {
+            if let conn = mOut.connection(with: .video), conn.isVideoRotationAngleSupported(rotAngle) {
+                conn.videoRotationAngle = rotAngle
+            }
+            if !mOut.isRecording { mOut.startRecording(to: outURL, recordingDelegate: self) }
+        }
     }
 
     private func stopVideoRecording() {
@@ -1219,9 +1380,13 @@ final class CameraService: NSObject, ObservableObject {
         let formatChoice = captureFormat
         let flashChoice = supportsFlash ? flashOption.avMode : .off
         let output = photoOutput
+        let rotAngle = physicalOrientation.videoRotationAngle
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if let conn = output.connection(with: .video), conn.isVideoRotationAngleSupported(rotAngle) {
+                conn.videoRotationAngle = rotAngle
+            }
             let settings: AVCapturePhotoSettings
             if formatChoice == .raw, let rawType = output.availableRawPhotoPixelFormatTypes.first {
                 settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
@@ -1265,26 +1430,63 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         bridge.lock.lock()
         let isLongExp = bridge.capturingLongExp
         let isTurbo = bridge.turboAutoShooting
+        let isNightStack = bridge.capturingNightStack
         let isTL = bridge.recordingTimeLapse
         let livePreset = bridge.activeLivePresetFormula
         let zebra = bridge.activeShowZebra
         let peaking = bridge.activeShowPeaking
         let showHist = bridge.activeShowHistogram
         let front = bridge.activeIsFront
+        let physOrient = bridge.activePhysicalOrientation
         let aiEnabled = bridge.activeAIAutoBeautify
         let shouldRunAI = aiEnabled && !bridge.isAnalyzingAIScene && now.timeIntervalSince(bridge.lastAISceneTime) > 1.25
+        let shouldCheckHand = bridge.activeHandGestureShutter && !bridge.isDetectingHand && now.timeIntervalSince(bridge.lastHandCheckTime) > 0.55 && now.timeIntervalSince(bridge.lastHandTriggerTime) > 5.0
+        let wantLoupe = bridge.activeFocusLoupe
         bridge.frameCounter += 1
         let fc = bridge.frameCounter
 
-        // 1. TURBO Auto-Shoot: Capture crisp frames directly at up to 8-10 shots/second!
+        // 0. Night Stack Pro 6-Frame Burst Collector (Honors Landscape Orientation!)
+        if isNightStack && fc % 2 == 0 {
+            let target = bridge.nightStackTargetFrames
+            bridge.lock.unlock()
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+                bridge.lock.lock()
+                if bridge.capturingNightStack {
+                    bridge.nightStackFrames.append(ui)
+                    let cur = bridge.nightStackFrames.count
+                    if cur >= target {
+                        let all = bridge.nightStackFrames
+                        bridge.nightStackFrames = []
+                        bridge.capturingNightStack = false
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.finishNightStack(frames: all) }
+                        return
+                    } else {
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.captureFeedback = "Chụp Đêm Chồng Khung: \(cur)/\(target)..." }
+                        return
+                    }
+                } else {
+                    bridge.lock.unlock()
+                }
+            }
+            return
+        }
+
+        // 1. TURBO Auto-Shoot: Capture crisp frames directly (Honors Landscape Orientation & Memory-Safe for up to 100 shots!)
         if isTurbo && now.timeIntervalSince(bridge.turboLastShotTime) >= bridge.turboMinInterval {
             bridge.turboLastShotTime = now
             let target = bridge.turboTargetCount
             bridge.lock.unlock()
 
-            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(front ? .leftMirrored : .right)
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
             if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
-                let ui = UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+                var ui = UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+                if target > 20 {
+                    ui = ImageUtilities.downscale(ui, maxDimension: 1440)
+                }
                 bridge.lock.lock()
                 if bridge.turboAutoShooting {
                     bridge.turboCapturedFrames.append(ui)
@@ -1311,12 +1513,12 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
             return
         }
 
-        // 2. Time-Lapse Interval Grab
+        // 2. Time-Lapse Interval Grab (Honors Landscape Orientation!)
         if isTL && now.timeIntervalSince(bridge.timeLapseLastFrameTime) >= bridge.timeLapseInterval {
             bridge.timeLapseLastFrameTime = now
             bridge.lock.unlock()
 
-            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(front ? .leftMirrored : .right)
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
             if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
                 let ui = ImageUtilities.downscale(UIImage(cgImage: cg, scale: 1.0, orientation: .up), maxDimension: 1280)
                 bridge.lock.lock()
@@ -1364,11 +1566,64 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
             bridge.isAnalyzingAIScene = true
             bridge.lastAISceneTime = now
         }
+        if shouldCheckHand {
+            bridge.isDetectingHand = true
+            bridge.lastHandCheckTime = now
+        }
 
         let needFrameRender = (livePreset != nil || zebra || peaking)
         let shouldProcessFrame = (needFrameRender || (showHist && fc % 6 == 0)) && !bridge.isProcessingFrame
         if shouldProcessFrame { bridge.isProcessingFrame = true }
+        let shouldGrabLoupe = wantLoupe && (fc % 3 == 0)
         bridge.lock.unlock()
+
+        // 3B. 3x Focus Loupe Center Crop
+        if shouldGrabLoupe {
+            let fullCI = CIImage(cvPixelBuffer: pixelBuffer).oriented(front ? .leftMirrored : .right)
+            let ext = fullCI.extent
+            let cropSide = min(ext.width, ext.height) * 0.30
+            let cropRect = CGRect(x: ext.midX - cropSide / 2, y: ext.midY - cropSide / 2, width: cropSide, height: cropSide)
+            let cropped = fullCI.cropped(to: cropRect)
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(cropped, from: cropped.extent) {
+                let loupeUI = UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+                Task { @MainActor [weak self] in self?.focusLoupeImage = loupeUI }
+            }
+        }
+
+        // 3C. Vision Open-Palm Hand Gesture Shutter (✋)
+        if shouldCheckHand {
+            let handReq = VNDetectHumanHandPoseRequest()
+            handReq.maximumHandCount = 1
+            try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: front ? .leftMirrored : .right, options: [:]).perform([handReq])
+            var openPalmDetected = false
+            if let obs = handReq.results?.first {
+                if let wrist = try? obs.recognizedPoint(.wrist), wrist.confidence > 0.35 {
+                    let tips: [VNHumanHandPoseObservation.JointName] = [.indexTip, .middleTip, .ringTip, .littleTip]
+                    var raisedCount = 0
+                    for tipName in tips {
+                        if let pt = try? obs.recognizedPoint(tipName), pt.confidence > 0.35 {
+                            let dist = hypot(pt.location.x - wrist.location.x, pt.location.y - wrist.location.y)
+                            if dist > 0.16 && pt.location.y > wrist.location.y + 0.08 {
+                                raisedCount += 1
+                            }
+                        }
+                    }
+                    if raisedCount >= 4 { openPalmDetected = true }
+                }
+            }
+            bridge.lock.lock()
+            bridge.isDetectingHand = false
+            if openPalmDetected { bridge.lastHandTriggerTime = Date() }
+            bridge.lock.unlock()
+
+            if openPalmDetected {
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isCountingDown, !self.isCapturing, !self.isRecordingVideo else { return }
+                    self.captureFeedback = "Đã nhận diện giơ tay ✋ · Tự đếm ngược 3 giây!"
+                    self.startCountdown(seconds: 3)
+                }
+            }
+        }
 
         // 4. Live Vision AI Auto-Beautify
         if shouldRunAI {
@@ -1500,18 +1755,23 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                 return
             }
 
-            // Standard / Burst High-Res Capture
+            // Standard / Burst / Document Scan High-Res Capture
             if let rawData {
                 var finalData = rawData
                 let liveFormula = self.effectiveLiveFormula
                 let cropRatio = self.aspectMask.cropRatio
+                let wantDocScan = self.documentScanEnabled
 
-                if liveFormula != nil || cropRatio != nil {
+                if liveFormula != nil || cropRatio != nil || wantDocScan {
                     let processed: Data? = await Task.detached(priority: .userInitiated) {
                         guard var fullUI = UIImage(data: rawData) else { return nil }
-                        if let r = cropRatio { fullUI = ImageProcessingEngine.shared.cropImage(fullUI, toAspectRatio: r) }
-                        if let f = liveFormula, !f.isIdentity {
-                            fullUI = ImageProcessingEngine.shared.render(sourceImage: fullUI, formula: f, transform: .identity, applyTransform: false)
+                        if wantDocScan {
+                            fullUI = DocumentScanProcessor.scanAndFlatten(fullUI)
+                        } else {
+                            if let r = cropRatio { fullUI = ImageProcessingEngine.shared.cropImage(fullUI, toAspectRatio: r) }
+                            if let f = liveFormula, !f.isIdentity {
+                                fullUI = ImageProcessingEngine.shared.render(sourceImage: fullUI, formula: f, transform: .identity, applyTransform: false)
+                            }
                         }
                         return fullUI.jpegData(compressionQuality: 0.95)
                     }.value
@@ -1524,10 +1784,14 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                     let saveRes = await library.saveNewPhotoData(finalData)
                     switch saveRes {
                     case .success:
-                        if self.aiAutoBeautifyEnabled, let label = self.aiDetectedSceneLabel {
+                        if wantDocScan {
+                            self.captureFeedback = "Đã quét & kéo phẳng tài liệu vào Thư viện!"
+                        } else if self.aiAutoBeautifyEnabled, let label = self.aiDetectedSceneLabel {
                             self.captureFeedback = "Đã chụp & lưu (\(label))"
                         } else if let preset = self.liveFilterPreset {
                             self.captureFeedback = "Đã chụp & lưu màu \(preset.name)"
+                        } else if self.physicalOrientation.isLandscape {
+                            self.captureFeedback = "Đã lưu ảnh Khổ Ngang sắc nét vào Thư viện"
                         } else {
                             self.captureFeedback = "Đã lưu ảnh độ phân giải tối đa vào Thư viện"
                         }

@@ -363,10 +363,61 @@ struct AdvancedColorRoomView: View {
         }
     }
 
-    // MARK: - Creative Optics (Color Splash, Tilt-Shift, Bokeh/Sunlight/Rain Overlay)
+    // MARK: - Creative Optics (Vintage Lens Lab, Motion/Zoom Blur, Color Splash, Tilt-Shift, Bokeh/Sunlight/Rain)
 
     private var creativeOpticsSection: some View {
         VStack(spacing: 12) {
+            // Vintage Lens Lab
+            VStack(alignment: .leading, spacing: 10) {
+                Text("GIẢ LẬP ỐNG KÍNH HUYỀN THOẠI (VINTAGE LENS)")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(VintageLensStyle.allCases) { lens in
+                            let selected = vm.recipe.manualFormula.vintageLensStyle == lens
+                            Button {
+                                vm.pushUndoCheckpoint()
+                                vm.recipe.manualFormula.vintageLensStyle = lens
+                                if lens != .none && vm.recipe.manualFormula.vintageLensIntensity < 0.1 {
+                                    vm.recipe.manualFormula.vintageLensIntensity = 0.65
+                                }
+                                vm.commitCurrentState()
+                                vm.scheduleRender(immediate: true)
+                            } label: {
+                                Text(lens.rawValue)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(selected ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 11).padding(.vertical, 6)
+                                    .background(selected ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                            }
+                        }
+                    }
+                }
+
+                if vm.recipe.manualFormula.vintageLensStyle != .none {
+                    ParameterSliderRow(title: "Cường độ ống kính", value: $vm.recipe.manualFormula.vintageLensIntensity, range: 0...1) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.vintageLensIntensity) { _, _ in vm.scheduleRender() }
+                }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
+            // Motion Panning & Radial Zoom Blur
+            VStack(alignment: .leading, spacing: 10) {
+                Text("HIỆU ỨNG LIA MÁY & PHÓNG TỐC ĐỘ")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+
+                ParameterSliderRow(title: "Nhòe lia máy (Motion Blur)", value: $vm.recipe.manualFormula.motionBlurAmount, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.motionBlurAmount) { _, _ in vm.scheduleRender() }
+                if vm.recipe.manualFormula.motionBlurAmount > 0.01 {
+                    ParameterSliderRow(title: "Góc lia chuyển động", value: $vm.recipe.manualFormula.motionBlurAngle, range: 0...180, defaultValue: 0, unitSuffix: "°", displayMultiplier: 1) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.motionBlurAngle) { _, _ in vm.scheduleRender() }
+                }
+                ParameterSliderRow(title: "Nhòe phóng tâm (Zoom Blur)", value: $vm.recipe.manualFormula.zoomBlurAmount, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.zoomBlurAmount) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
             VStack(spacing: 10) {
                 Toggle("Giữ 1 Màu Duy Nhất (Color Splash)", isOn: $vm.recipe.manualFormula.colorSplash.isEnabled)
                     .font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite).tint(CamIDTheme.champagneGold)

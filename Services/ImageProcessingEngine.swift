@@ -535,9 +535,26 @@ final class ImageProcessingEngine: @unchecked Sendable {
             )
         }
 
-        // 15. Tilt-Shift Miniature Lens Blur
+        // 15. Tilt-Shift Miniature Lens Blur, Vintage Lens Lab & Motion/Zoom Blur
         if !formula.tiltShift.isIdentity {
             image = applyTiltShift(to: image, extent: workingExtent, settings: formula.tiltShift)
+        }
+        if formula.vintageLensStyle != .none && formula.vintageLensIntensity > 0.005 {
+            image = applyVintageLens(to: image, extent: workingExtent, style: formula.vintageLensStyle, intensity: formula.vintageLensIntensity)
+        }
+        if formula.motionBlurAmount > 0.005 {
+            let mb = CIFilter.motionBlur()
+            mb.inputImage = image.clampedToExtent()
+            mb.radius = Float(formula.motionBlurAmount * 28.0)
+            mb.angle = Float(formula.motionBlurAngle * .pi / 180.0)
+            if let out = mb.outputImage?.cropped(to: workingExtent) { image = out }
+        }
+        if formula.zoomBlurAmount > 0.005 {
+            let zb = CIFilter.zoomBlur()
+            zb.inputImage = image.clampedToExtent()
+            zb.center = CGPoint(x: workingExtent.midX, y: workingExtent.midY)
+            zb.amount = Float(formula.zoomBlurAmount * 24.0)
+            if let out = zb.outputImage?.cropped(to: workingExtent) { image = out }
         }
 
         // 16. Halation, Light Leak, Artistic Texture Overlay (Bokeh/Sun/Rain)
@@ -569,6 +586,98 @@ final class ImageProcessingEngine: @unchecked Sendable {
         }
 
         return image.cropped(to: workingExtent)
+    }
+
+    // MARK: - Vintage Lens Lab (Anamorphic Blue Streak, Helios Swirl, Leica Glow, Lomo)
+
+    private func applyVintageLens(to image: CIImage, extent: CGRect, style: VintageLensStyle, intensity: Double) -> CIImage {
+        let amt = max(0.0, min(1.0, intensity))
+        switch style {
+        case .none:
+            return image
+
+        case .anamorphicBlue:
+            // Extract bright highlights -> stretch horizontally with motion blur -> tint cinema blue -> screen blend!
+            let hi = CIFilter.colorMatrix()
+            hi.inputImage = image
+            hi.rVector = CIVector(x: 1.8, y: 0, z: 0, w: 0)
+            hi.gVector = CIVector(x: 0, y: 1.8, z: 0, w: 0)
+            hi.bVector = CIVector(x: 0, y: 0, z: 1.8, w: 0)
+            hi.biasVector = CIVector(x: -1.45, y: -1.45, z: -1.45, w: 0)
+
+            let streak = CIFilter.motionBlur()
+            streak.inputImage = hi.outputImage?.clampedToExtent()
+            streak.radius = Float(24.0 + amt * 65.0)
+            streak.angle = 0.0
+
+            let tint = CIFilter.colorMatrix()
+            tint.inputImage = streak.outputImage?.cropped(to: extent)
+            tint.rVector = CIVector(x: 0.18, y: 0, z: 0, w: 0)
+            tint.gVector = CIVector(x: 0, y: 0.62, z: 0, w: 0)
+            tint.bVector = CIVector(x: 0, y: 0, z: 1.35, w: 0)
+            tint.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(amt * 0.92))
+
+            let screen = CIFilter.screenBlendMode()
+            screen.inputImage = tint.outputImage
+            screen.backgroundImage = image
+            return screen.outputImage?.cropped(to: extent) ?? image
+
+        case .heliosSwirl:
+            // Classic Helios 44-2 swirly bokeh around a crisp subject center!
+            let minSide = Float(min(extent.width, extent.height))
+            let twirl = CIFilter.twirlDistortion()
+            twirl.inputImage = image.clampedToExtent()
+            twirl.center = CGPoint(x: extent.midX, y: extent.midY)
+            twirl.radius = minSide * 0.62
+            twirl.angle = Float(amt * 0.55)
+
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = (twirl.outputImage ?? image).clampedToExtent()
+            blur.radius = Float(4.0 + amt * 12.0)
+            guard let swirled = blur.outputImage?.cropped(to: extent) else { return image }
+
+            // Radial mask keeping center tack sharp, edges swirling smoothly
+            let mask = CIFilter.radialGradient()
+            mask.center = CGPoint(x: extent.midX, y: extent.midY)
+            mask.radius0 = minSide * 0.24
+            mask.radius1 = minSide * 0.56
+            mask.color0 = CIColor.black
+            mask.color1 = CIColor.white
+
+            let comp = CIFilter.blendWithMask()
+            comp.inputImage = swirled
+            comp.backgroundImage = image
+            comp.maskImage = mask.outputImage?.cropped(to: extent)
+            return comp.outputImage?.cropped(to: extent) ?? image
+
+        case .leicaGlow:
+            // Iconic Noctilux subtle dreamy highlight bloom + gentle micro-contrast
+            let bloom = CIFilter.bloom()
+            bloom.inputImage = image.clampedToExtent()
+            bloom.radius = Float(10.0 + amt * 18.0)
+            bloom.intensity = Float(amt * 0.58)
+            var out = bloom.outputImage?.cropped(to: extent) ?? image
+            let vig = CIFilter.vignette()
+            vig.inputImage = out
+            vig.intensity = Float(amt * 0.65)
+            vig.radius = 1.65
+            if let v = vig.outputImage?.cropped(to: extent) { out = v }
+            return out
+
+        case .lomoVignette:
+            // Lomo LC-A punchy saturation, warm contrast + deep artistic tunnel vignette
+            let cc = CIFilter.colorControls()
+            cc.inputImage = image
+            cc.contrast = Float(1.0 + amt * 0.28)
+            cc.saturation = Float(1.0 + amt * 0.35)
+            var out = cc.outputImage ?? image
+            let vig = CIFilter.vignette()
+            vig.inputImage = out
+            vig.intensity = Float(amt * 2.15)
+            vig.radius = Float(1.35 - amt * 0.30)
+            if let v = vig.outputImage?.cropped(to: extent) { out = v }
+            return out
+        }
     }
 
     // MARK: - Perspective Correction (Architecture Straighten)

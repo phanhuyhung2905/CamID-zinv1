@@ -3,6 +3,7 @@ import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreVideo
+import ImageIO
 import Photos
 import UIKit
 import Vision
@@ -260,5 +261,224 @@ enum MovieSequenceWriter {
         let drawRect = CGRect(x: (CGFloat(width) - dw) / 2, y: (CGFloat(height) - dh) / 2, width: dw, height: dh)
         ctx.draw(cg, in: drawRect)
         return pb
+    }
+}
+
+// MARK: - Handheld Multi-Frame Night Stack Pro (Vision Alignment + Noise Averaging)
+
+enum NightStackProcessor {
+    /// Aligns 4..8 handheld frames using VNTranslationalImageRegistrationRequest and averages them to crush low-light noise.
+    static func merge(frames: [UIImage]) -> UIImage? {
+        guard let first = frames.first else { return nil }
+        let normFrames = frames.map { ImageUtilities.normalizedOrientation($0) }
+        guard let baseCG = normFrames[0].cgImage else { return first }
+        let baseCI = CIImage(cgImage: baseCG)
+        let extent = baseCI.extent
+
+        var accum = baseCI
+        var count: Double = 1.0
+
+        for idx in 1..<normFrames.count {
+            guard let nextCG = normFrames[idx].cgImage else { continue }
+            var alignedCI = CIImage(cgImage: nextCG)
+
+            // Align slight handheld shake relative to anchor frame
+            let regReq = VNTranslationalImageRegistrationRequest(targetedCGImage: baseCG, options: [:])
+            let handler = VNImageRequestHandler(cgImage: nextCG, options: [:])
+            try? handler.perform([regReq])
+            if let obs = regReq.results?.first as? VNImageTranslationAlignmentObservation {
+                alignedCI = alignedCI.transformed(by: obs.alignmentTransform)
+            }
+
+            let cropped = alignedCI.cropped(to: extent)
+            count += 1.0
+            let weight = CGFloat(1.0 / count)
+            let alphaMat = CIFilter.colorMatrix()
+            alphaMat.inputImage = cropped
+            alphaMat.aVector = CIVector(x: 0, y: 0, z: 0, w: weight)
+            if let weighted = alphaMat.outputImage {
+                let comp = CIFilter.sourceOverCompositing()
+                comp.inputImage = weighted
+                comp.backgroundImage = accum
+                if let out = comp.outputImage?.cropped(to: extent) {
+                    accum = out
+                }
+            }
+        }
+
+        // Gentle shadow lift + micro-contrast for luminous, clean night shots
+        let hs = CIFilter.highlightShadowAdjust()
+        hs.inputImage = accum
+        hs.shadowAmount = 0.45
+        hs.highlightAmount = 0.90
+        var finalCI = hs.outputImage?.cropped(to: extent) ?? accum
+
+        let nr = CIFilter.noiseReduction()
+        nr.inputImage = finalCI
+        nr.noiseLevel = 0.015
+        nr.sharpness = 0.55
+        if let clean = nr.outputImage?.cropped(to: extent) { finalCI = clean }
+
+        guard let outCG = ImageProcessingEngine.shared.ciContext.createCGImage(finalCI, from: extent) else {
+            return first
+        }
+        return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+    }
+}
+
+// MARK: - Vision Document Scan & Perspective Flattening
+
+enum DocumentScanProcessor {
+    static func scanAndFlatten(_ image: UIImage) -> UIImage {
+        let norm = ImageUtilities.normalizedOrientation(image)
+        guard let cg = norm.cgImage else { return norm }
+        let ci = CIImage(cgImage: cg)
+        let extent = ci.extent
+
+        let req = VNDetectDocumentSegmentationRequest()
+        try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+
+        var resultCI = ci
+        if let doc = req.results?.first {
+            let tl = CGPoint(x: doc.topLeft.x * extent.width, y: doc.topLeft.y * extent.height)
+            let tr = CGPoint(x: doc.topRight.x * extent.width, y: doc.topRight.y * extent.height)
+            let bl = CGPoint(x: doc.bottomLeft.x * extent.width, y: doc.bottomLeft.y * extent.height)
+            let br = CGPoint(x: doc.bottomRight.x * extent.width, y: doc.bottomRight.y * extent.height)
+
+            let persp = CIFilter.perspectiveCorrection()
+            persp.inputImage = ci
+            persp.topLeft = tl
+            persp.topRight = tr
+            persp.bottomLeft = bl
+            persp.bottomRight = br
+            if let flat = persp.outputImage {
+                resultCI = flat
+            }
+        }
+
+        // Crisp paper contrast & readability boost
+        let cc = CIFilter.colorControls()
+        cc.inputImage = resultCI
+        cc.contrast = 1.28
+        cc.brightness = 0.06
+        cc.saturation = 0.85
+        if let boosted = cc.outputImage { resultCI = boosted }
+
+        let sharp = CIFilter.sharpenLuminance()
+        sharp.inputImage = resultCI
+        sharp.sharpness = 0.75
+        if let crisp = sharp.outputImage { resultCI = crisp }
+
+        guard let outCG = ImageProcessingEngine.shared.ciContext.createCGImage(resultCI, from: resultCI.extent) else {
+            return norm
+        }
+        return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+    }
+}
+
+// MARK: - Animated GIF & Multi-Step Action Sequence Exporter
+
+enum GIFAndActionExporter {
+    /// Creates a real animated GIF file from burst frames and saves directly into iPhone Photos!
+    static func exportGIFToPhotos(frames: [UIImage], fps: Double = 8.0) async -> Result<Void, Error> {
+        guard frames.count >= 2 else {
+            return .failure(NSError(domain: "CamID", code: 10, userInfo: [NSLocalizedDescriptionKey: "Cần ít nhất 2 ảnh để tạo ảnh động GIF."]))
+        }
+
+        let gifData: Data? = await Task.detached(priority: .userInitiated) {
+            let data = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, frames.count, nil) else {
+                return nil
+            }
+            let fileProps: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+            ]
+            CGImageDestinationSetProperties(dest, fileProps as CFDictionary)
+
+            let delay = max(0.05, 1.0 / max(1.0, fps))
+            let frameProps: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]
+            ]
+
+            for f in frames {
+                let small = ImageUtilities.downscale(f, maxDimension: 720)
+                if let cg = small.cgImage {
+                    CGImageDestinationAddImage(dest, cg, frameProps as CFDictionary)
+                }
+            }
+            guard CGImageDestinationFinalize(dest) else { return nil }
+            return data as Data
+        }.value
+
+        guard let gifData else {
+            return .failure(NSError(domain: "CamID", code: 11, userInfo: [NSLocalizedDescriptionKey: "Không thể đóng gói tệp ảnh động GIF."]))
+        }
+
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let req = PHAssetCreationRequest.forAsset()
+                let opts = PHAssetResourceCreationOptions()
+                opts.uniformTypeIdentifier = "com.compuserve.gif"
+                req.addResource(with: .photo, data: gifData, options: opts)
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Blends multiple stages of a moving subject across a burst sequence into 1 dramatic Action Sequence photo!
+    static func synthesizeActionSequence(frames: [UIImage]) -> UIImage? {
+        guard frames.count >= 2 else { return frames.first }
+        // Sample up to 6 evenly spaced motion stages
+        let step = max(1, frames.count / 6)
+        var picked: [UIImage] = []
+        var i = 0
+        while i < frames.count && picked.count < 6 {
+            picked.append(ImageUtilities.downscale(ImageUtilities.normalizedOrientation(frames[i]), maxDimension: 1600))
+            i += step
+        }
+        guard let baseCG = picked[0].cgImage else { return frames.first }
+        let baseCI = CIImage(cgImage: baseCG)
+        let extent = baseCI.extent
+        var composite = baseCI
+
+        for idx in 1..<picked.count {
+            guard let nextCG = picked[idx].cgImage else { continue }
+            let nextCI = CIImage(cgImage: nextCG).cropped(to: extent)
+
+            // Compute pixel difference against base frame so only the moving subject is composited cleanly!
+            let diff = CIFilter.differenceBlendMode()
+            diff.inputImage = nextCI
+            diff.backgroundImage = baseCI
+            guard let diffOut = diff.outputImage else { continue }
+
+            // Boost motion mask & threshold
+            let maskMat = CIFilter.colorMatrix()
+            maskMat.inputImage = diffOut
+            maskMat.rVector = CIVector(x: 4.5, y: 4.5, z: 4.5, w: 0)
+            maskMat.gVector = CIVector(x: 4.5, y: 4.5, z: 4.5, w: 0)
+            maskMat.bVector = CIVector(x: 4.5, y: 4.5, z: 4.5, w: 0)
+            maskMat.biasVector = CIVector(x: -0.55, y: -0.55, z: -0.55, w: 0)
+
+            let smooth = CIFilter.gaussianBlur()
+            smooth.inputImage = maskMat.outputImage?.clampedToExtent()
+            smooth.radius = 4.0
+
+            if let motionMask = smooth.outputImage?.cropped(to: extent) {
+                let blend = CIFilter.blendWithMask()
+                blend.inputImage = nextCI
+                blend.backgroundImage = composite
+                blend.maskImage = motionMask
+                if let out = blend.outputImage?.cropped(to: extent) {
+                    composite = out
+                }
+            }
+        }
+
+        guard let outCG = ImageProcessingEngine.shared.ciContext.createCGImage(composite, from: extent) else {
+            return picked[0]
+        }
+        return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
     }
 }

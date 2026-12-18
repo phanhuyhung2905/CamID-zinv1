@@ -168,6 +168,29 @@ enum FrameAndWatermarkRenderer {
             cg.saveGState()
             cg.setShadow(offset: CGSize(width: 0, height: 1), blur: 5, color: UIColor.black.withAlphaComponent(0.55 * alpha).cgColor)
 
+            // Option A: User's Custom Hand-Drawn Signature PNG
+            if wm.useHandwrittenSignature, let sigImg = SignatureStore.shared.signatureImage {
+                let sigW = baseUnit * 0.28 * CGFloat(wm.sizeScale)
+                let aspect = max(0.25, sigImg.size.height / max(1, sigImg.size.width))
+                let sigH = sigW * aspect
+                let sigOrigin: CGPoint
+                switch wm.position {
+                case .bottomRight:
+                    sigOrigin = CGPoint(x: size.width - sigW - pad, y: size.height - sigH - pad)
+                case .bottomLeft:
+                    sigOrigin = CGPoint(x: pad, y: size.height - sigH - pad)
+                case .bottomCenter:
+                    sigOrigin = CGPoint(x: (size.width - sigW) / 2, y: size.height - sigH - pad)
+                case .topLeft:
+                    sigOrigin = CGPoint(x: pad, y: pad)
+                case .topRight:
+                    sigOrigin = CGPoint(x: size.width - sigW - pad, y: pad)
+                }
+                sigImg.draw(in: CGRect(origin: sigOrigin, size: CGSize(width: sigW, height: sigH)), blendMode: .normal, alpha: alpha)
+                cg.restoreGState()
+                return
+            }
+
             if wm.showLogo, let avatar = UIImage(named: "BrandAvatar") {
                 let logoRect = CGRect(x: origin.x, y: origin.y + (totalH - logoSide) / 2, width: logoSide, height: logoSide)
                 let path = UIBezierPath(roundedRect: logoRect, cornerRadius: logoSide * 0.24)
