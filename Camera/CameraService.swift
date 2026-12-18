@@ -43,6 +43,20 @@ struct CameraLensOption: Identifiable, Hashable {
     let position: AVCaptureDevice.Position
 }
 
+private final class LiveFrameBridge: @unchecked Sendable {
+    let lock = NSLock()
+    var isProcessingFrame: Bool = false
+    var frameCounter: Int = 0
+    var activeLivePresetFormula: ColorFormula? = nil
+    var activeShowZebra: Bool = false
+    var activeShowPeaking: Bool = false
+    var activeShowHistogram: Bool = false
+    var activeIsFront: Bool = false
+    var capturingLongExp: Bool = false
+    var longExpTargetFrames: Int = 0
+    var longExpBuffers: [CVPixelBuffer] = []
+}
+
 @MainActor
 final class CameraService: NSObject, ObservableObject {
     // Session & Authorization
@@ -139,17 +153,7 @@ final class CameraService: NSObject, ObservableObject {
     private weak var photoLibrary: PhotoLibraryService?
 
     // Thread-safe bridge state for video frame callback
-    private let frameStateLock = NSLock()
-    private var isProcessingFrame: Bool = false
-    private var frameCounter: Int = 0
-    private var activeLivePresetFormula: ColorFormula? = nil
-    private var activeShowZebra: Bool = false
-    private var activeShowPeaking: Bool = false
-    private var activeShowHistogram: Bool = false
-    private var activeIsFront: Bool = false
-    private var capturingLongExp: Bool = false
-    private var longExpTargetFrames: Int = 0
-    private var longExpBuffers: [CVPixelBuffer] = []
+    private nonisolated let frameBridge = LiveFrameBridge()
 
     var needsLiveProcessedOverlay: Bool {
         liveFilterPreset != nil || showZebraStripes || showFocusPeaking
@@ -160,13 +164,13 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func syncLiveOverlaySettings() {
-        frameStateLock.lock()
-        activeLivePresetFormula = liveFilterPreset?.formula
-        activeShowZebra = showZebraStripes
-        activeShowPeaking = showFocusPeaking
-        activeShowHistogram = showLiveHistogram
-        activeIsFront = isFrontCamera
-        frameStateLock.unlock()
+        frameBridge.lock.lock()
+        frameBridge.activeLivePresetFormula = liveFilterPreset?.formula
+        frameBridge.activeShowZebra = showZebraStripes
+        frameBridge.activeShowPeaking = showFocusPeaking
+        frameBridge.activeShowHistogram = showLiveHistogram
+        frameBridge.activeIsFront = isFrontCamera
+        frameBridge.lock.unlock()
 
         if !needsLiveProcessedOverlay {
             liveProcessedFrame = nil
@@ -662,11 +666,11 @@ final class CameraService: NSObject, ObservableObject {
         captureFeedback = "Giữ vững tay · Đang phơi sáng lâu \(seconds)s..."
 
         let targetFrames = max(8, seconds * 6)
-        frameStateLock.lock()
-        longExpBuffers = []
-        longExpTargetFrames = targetFrames
-        capturingLongExp = true
-        frameStateLock.unlock()
+        frameBridge.lock.lock()
+        frameBridge.longExpBuffers = []
+        frameBridge.longExpTargetFrames = targetFrames
+        frameBridge.capturingLongExp = true
+        frameBridge.lock.unlock()
     }
 
     private func finishLongExposure(buffers: [CVPixelBuffer]) {
@@ -780,60 +784,61 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        frameStateLock.lock()
-        let isLongExp = capturingLongExp
-        let livePreset = activeLivePresetFormula
-        let zebra = activeShowZebra
-        let peaking = activeShowPeaking
-        let showHist = activeShowHistogram
-        let front = activeIsFront
-        frameCounter += 1
-        let fc = frameCounter
+        let bridge = frameBridge
+        bridge.lock.lock()
+        let isLongExp = bridge.capturingLongExp
+        let livePreset = bridge.activeLivePresetFormula
+        let zebra = bridge.activeShowZebra
+        let peaking = bridge.activeShowPeaking
+        let showHist = bridge.activeShowHistogram
+        let front = bridge.activeIsFront
+        bridge.frameCounter += 1
+        let fc = bridge.frameCounter
 
         if isLongExp {
             if fc % 3 == 0 {
-                longExpBuffers.append(pixelBuffer)
-                let currentCount = longExpBuffers.count
-                let target = longExpTargetFrames
+                bridge.longExpBuffers.append(pixelBuffer)
+                let currentCount = bridge.longExpBuffers.count
+                let target = bridge.longExpTargetFrames
                 if currentCount >= target {
-                    let collected = longExpBuffers
-                    longExpBuffers = []
-                    capturingLongExp = false
-                    frameStateLock.unlock()
+                    let collected = bridge.longExpBuffers
+                    bridge.longExpBuffers = []
+                    bridge.capturingLongExp = false
+                    bridge.lock.unlock()
                     Task { @MainActor [weak self] in
                         self?.finishLongExposure(buffers: collected)
                     }
                     return
                 } else {
                     let progress = Double(currentCount) / Double(max(1, target))
-                    frameStateLock.unlock()
+                    bridge.lock.unlock()
                     Task { @MainActor [weak self] in
                         self?.longExposureProgress = progress
                     }
                     return
                 }
             } else {
-                frameStateLock.unlock()
+                bridge.lock.unlock()
                 return
             }
         }
 
         let needFrameRender = (livePreset != nil || zebra || peaking)
         if !needFrameRender && !showHist {
-            frameStateLock.unlock()
+            bridge.lock.unlock()
             return
         }
-        if isProcessingFrame {
-            frameStateLock.unlock()
+        if bridge.isProcessingFrame {
+            bridge.lock.unlock()
             return
         }
         // Throttle histogram-only mode to every 6th frame to save battery
         if !needFrameRender && showHist && (fc % 6 != 0) {
-            frameStateLock.unlock()
+            bridge.lock.unlock()
             return
         }
-        isProcessingFrame = true
-        frameStateLock.unlock()
+        bridge.isProcessingFrame = true
+        bridge.lock.unlock()
 
         let shouldComputeHist = showHist && (fc % 5 == 0)
         let result = ImageProcessingEngine.shared.processLiveCameraFrame(
@@ -845,9 +850,9 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
             computeHistogram: shouldComputeHist
         )
 
-        frameStateLock.lock()
-        isProcessingFrame = false
-        frameStateLock.unlock()
+        bridge.lock.lock()
+        bridge.isProcessingFrame = false
+        bridge.lock.unlock()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
