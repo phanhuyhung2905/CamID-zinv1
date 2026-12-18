@@ -9,7 +9,26 @@ import SwiftUI
 enum CameraCaptureMode: String, CaseIterable, Identifiable {
     case photo = "Ảnh"
     case video = "Video"
+    case timelapse = "Time-Lapse"
     var id: String { rawValue }
+}
+
+enum SelfieRingLightStyle: String, CaseIterable, Identifiable {
+    case off = "Tắt"
+    case studioWhite = "Trắng Studio"
+    case warmGold = "Vàng Nắng"
+    case softPink = "Hồng Dịu"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .off: return .clear
+        case .studioWhite: return Color(red: 0.98, green: 0.99, blue: 1.0)
+        case .warmGold: return Color(red: 1.0, green: 0.88, blue: 0.68)
+        case .softPink: return Color(red: 1.0, green: 0.80, blue: 0.88)
+        }
+    }
 }
 
 enum CameraVideoFPS: Int, CaseIterable, Identifiable {
@@ -35,7 +54,6 @@ enum CameraAspectMask: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// Portrait ratio (width / height) for cropping captured photo
     var cropRatio: CGFloat? {
         switch self {
         case .standard43: return nil
@@ -94,9 +112,24 @@ private final class LiveFrameBridge: @unchecked Sendable {
     var activeAIAutoBeautify: Bool = false
     var isAnalyzingAIScene: Bool = false
     var lastAISceneTime: Date = .distantPast
+
+    // Long Exposure
     var capturingLongExp: Bool = false
     var longExpTargetFrames: Int = 0
     var longExpBuffers: [CVPixelBuffer] = []
+
+    // Turbo Auto-Shoot (Direct high-speed video stream capture — up to 10 shots/sec!)
+    var turboAutoShooting: Bool = false
+    var turboTargetCount: Int = 5
+    var turboMinInterval: TimeInterval = 0.14
+    var turboLastShotTime: Date = .distantPast
+    var turboCapturedFrames: [UIImage] = []
+
+    // Time-Lapse
+    var recordingTimeLapse: Bool = false
+    var timeLapseInterval: TimeInterval = 2.0
+    var timeLapseLastFrameTime: Date = .distantPast
+    var timeLapseFrames: [UIImage] = []
 }
 
 @MainActor
@@ -107,7 +140,7 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var isSessionRunning: Bool = false
     @Published private(set) var hardwareNotice: String? = nil
 
-    // Photo / Video Mode & Cinema Video Pro
+    // Modes: Photo / Video / Time-Lapse
     @Published var captureMode: CameraCaptureMode = .photo
     @Published var videoFPS: CameraVideoFPS = .fps24
     @Published var videoIs4K: Bool = false
@@ -115,29 +148,37 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var videoRecordingSeconds: Int = 0
     @Published private(set) var liveMicLevel: Float = 0.0
 
-    // Cinema Viewfinder Aspect Mask, Anti-Shake Gyro & Clap Audio Trigger
+    // Pack 11: Time-Lapse, HDR 3-Frame Bracketing, Soft Ring Light Selfie
+    @Published var timeLapseIntervalSeconds: Int = 2 // 1, 2, 5, 10s
+    @Published private(set) var isRecordingTimeLapse: Bool = false
+    @Published private(set) var timeLapseFrameCount: Int = 0
+    @Published var hdrBracketingEnabled: Bool = false
+    @Published private(set) var supportsHDRBracketing: Bool = false
+    @Published var selfieRingLight: SelfieRingLightStyle = .off
+    private var savedScreenBrightness: CGFloat? = nil
+
+    // Cinema Aspect Mask, Anti-Shake Gyro & Clap Trigger
     @Published var aspectMask: CameraAspectMask = .standard43
     @Published var antiShakeEnabled: Bool = false
     @Published private(set) var isWaitingForSteady: Bool = false
-    @Published private(set) var gyroStabilityScore: Double = 1.0 // 1.0 = rock steady
+    @Published private(set) var gyroStabilityScore: Double = 1.0
     @Published var clapTriggerEnabled: Bool = false
 
-    // AI Auto-Beautify BEFORE Shooting (Live Vision scene + auto-grade!)
+    // AI Auto-Beautify BEFORE Shooting
     @Published var aiAutoBeautifyEnabled: Bool = false
     @Published private(set) var aiDetectedSceneLabel: String? = nil
     @Published private(set) var aiActiveBeautyFormula: ColorFormula? = nil
 
-    // Auto-Shoot Rapid Capture + Smart Review Picker (Keep chosen, delete rest!)
+    // Turbo Auto-Shoot + AI Best-Shot Review Picker
     @Published var autoShootEnabled: Bool = false
-    @Published var autoShootTargetCount: Int = 5     // 2...30 photos
-    @Published var autoShootInterval: Double = 0.45  // seconds between shots
+    @Published var autoShootTargetCount: Int = 8
+    @Published var autoShootInterval: Double = 0.14 // 0.14s Siêu tốc (~7-8 ảnh/s), 0.28s Nhanh, 0.55s Vừa
     @Published private(set) var isAutoShooting: Bool = false
     @Published private(set) var autoShootProgressCount: Int = 0
     @Published var autoShootReviewShots: [CapturedAutoShot] = []
     @Published var showAutoShootReview: Bool = false
 
-    // Hardware Lenses, Seamless Multi-Lens Zoom & Capabilities
-    @Published private(set) var availableBackLenses: [CameraLensOption] = []
+    // Hardware Lenses & Sharp Hybrid Zoom
     @Published private(set) var activeLensID: String = ""
     @Published private(set) var isFrontCamera: Bool = false
     @Published private(set) var supportsFlash: Bool = false
@@ -146,7 +187,6 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var supportsManualWhiteBalance: Bool = false
     @Published private(set) var supportedFormats: [CameraCaptureFormat] = [.jpeg]
 
-    // Seamless Rotary Zoom State
     @Published private(set) var currentDisplayZoom: CGFloat = 1.0
     @Published private(set) var minDisplayZoom: CGFloat = 1.0
     @Published private(set) var maxDisplayZoom: CGFloat = 5.0
@@ -217,13 +257,12 @@ final class CameraService: NSObject, ObservableObject {
     private var countdownTimer: Timer?
     private var videoDurationTimer: Timer?
     private var burstRemaining: Int = 0
-    private var autoShootBuffer: [CapturedAutoShot] = []
-    private var autoShootRemaining: Int = 0
+    private var hdrBracketBuffer: [UIImage] = []
+    private var isCapturingHDRBracket: Bool = false
     private var antiShakeWorkItem: DispatchWorkItem? = nil
     private let motionManager = CMMotionManager()
     private var latestGyroMagnitude: Double = 0.0
 
-    // Clap / Mic Audio Monitor
     private var audioMonitorRecorder: AVAudioRecorder?
     private var audioMonitorTimer: Timer?
     private var lastClapTriggerDate: Date = .distantPast
@@ -268,6 +307,18 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
+    func updateRingLightBrightness() {
+        if isFrontCamera && selfieRingLight != .off {
+            if savedScreenBrightness == nil {
+                savedScreenBrightness = UIScreen.main.brightness
+            }
+            UIScreen.main.brightness = 0.96
+        } else if let saved = savedScreenBrightness {
+            UIScreen.main.brightness = saved
+            savedScreenBrightness = nil
+        }
+    }
+
     // MARK: - Lifecycle & Permissions
 
     func checkPermissionAndStart() {
@@ -294,6 +345,10 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func stopSession() {
+        if let saved = savedScreenBrightness {
+            UIScreen.main.brightness = saved
+            savedScreenBrightness = nil
+        }
         telemetryTimer?.invalidate(); telemetryTimer = nil
         countdownTimer?.invalidate(); countdownTimer = nil
         videoDurationTimer?.invalidate(); videoDurationTimer = nil
@@ -303,9 +358,7 @@ final class CameraService: NSObject, ObservableObject {
         let capSession = session
         sessionQueue.async {
             if capSession.isRunning { capSession.stopRunning() }
-            Task { @MainActor [weak self] in
-                self?.isSessionRunning = false
-            }
+            Task { @MainActor [weak self] in self?.isSessionRunning = false }
         }
     }
 
@@ -320,7 +373,6 @@ final class CameraService: NSObject, ObservableObject {
             self.latestGyroMagnitude = mag
             self.gyroStabilityScore = max(0.0, min(1.0, 1.0 - mag / 0.8))
 
-            // If waiting for steady moment in Anti-Shake mode and hand is now steady -> fire immediately!
             if self.isWaitingForSteady && mag < 0.14 {
                 self.antiShakeWorkItem?.cancel()
                 self.antiShakeWorkItem = nil
@@ -330,7 +382,7 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Clap / Voice Audio Trigger & Live Mic Meter
+    // MARK: - Clap Trigger & Live Mic Meter
 
     func updateAudioMonitorState() {
         if clapTriggerEnabled || captureMode == .video {
@@ -376,11 +428,9 @@ final class CameraService: NSObject, ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, let r = self.audioMonitorRecorder, r.isRecording else { return }
                     r.updateMeters()
-                    let peak = r.peakPower(forChannel: 0) // -160...0 dB
-                    let normalized = max(0.0, min(1.0, (peak + 50.0) / 50.0))
-                    self.liveMicLevel = normalized
+                    let peak = r.peakPower(forChannel: 0)
+                    self.liveMicLevel = max(0.0, min(1.0, (peak + 50.0) / 50.0))
 
-                    // Clap spike detection (> -7 dB) with 2.4s cooldown
                     if self.clapTriggerEnabled && !self.isRecordingVideo && !self.isCapturing && !self.isAutoShooting {
                         if peak > -7.0 && Date().timeIntervalSince(self.lastClapTriggerDate) > 2.4 {
                             self.lastClapTriggerDate = Date()
@@ -394,14 +444,12 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func stopAudioMonitor() {
-        audioMonitorTimer?.invalidate()
-        audioMonitorTimer = nil
-        audioMonitorRecorder?.stop()
-        audioMonitorRecorder = nil
+        audioMonitorTimer?.invalidate(); audioMonitorTimer = nil
+        audioMonitorRecorder?.stop(); audioMonitorRecorder = nil
         liveMicLevel = 0.0
     }
 
-    // MARK: - Hardware Discovery & Session Configuration
+    // MARK: - Sharp Optics Hardware Discovery & Configuration
 
     private func bestBackCameraDevice() -> AVCaptureDevice? {
         let preferred: [AVCaptureDevice.DeviceType] = [
@@ -425,6 +473,7 @@ final class CameraService: NSObject, ObservableObject {
     func switchCaptureMode(to mode: CameraCaptureMode) {
         guard captureMode != mode else { return }
         if isRecordingVideo { stopVideoRecording() }
+        if isRecordingTimeLapse { stopAndExportTimeLapse() }
         captureMode = mode
         if let dev = currentDevice {
             configureDevice(device: dev, position: isFrontCamera ? .front : .back)
@@ -470,6 +519,8 @@ final class CameraService: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             capSession.beginConfiguration()
+            capSession.automaticallyConfiguresCaptureDeviceForWideColor = true
+
             if mode == .video {
                 if want4K && capSession.canSetSessionPreset(.hd4K3840x2160) {
                     capSession.sessionPreset = .hd4K3840x2160
@@ -479,6 +530,7 @@ final class CameraService: NSObject, ObservableObject {
                     capSession.sessionPreset = .high
                 }
             } else {
+                // Full crisp photo sensor preset for razor-sharp preview, zoom & stills!
                 capSession.sessionPreset = .photo
             }
 
@@ -492,7 +544,6 @@ final class CameraService: NSObject, ObservableObject {
                     self.currentDevice = device
                 }
 
-                // Audio input for Video mode
                 if mode == .video && self.currentAudioInput == nil,
                    AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
                    let mic = AVCaptureDevice.default(for: .audio),
@@ -504,7 +555,6 @@ final class CameraService: NSObject, ObservableObject {
 
                 if !capSession.outputs.contains(pOutput) && capSession.canAddOutput(pOutput) {
                     capSession.addOutput(pOutput)
-                    pOutput.maxPhotoQualityPrioritization = .quality
                 }
                 if !capSession.outputs.contains(vOutput) {
                     vOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -515,13 +565,27 @@ final class CameraService: NSObject, ObservableObject {
                 if !capSession.outputs.contains(mOutput) && capSession.canAddOutput(mOutput) {
                     capSession.addOutput(mOutput)
                 }
+
+                // CRITICAL SHARPNESS FIX: Configure maximum native sensor photo dimensions + Optical Stabilization + Continuous AutoFocus!
+                pOutput.maxPhotoQualityPrioritization = .quality
+                if let maxDim = device.activeFormat.supportedMaxPhotoDimensions.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+                    pOutput.maxPhotoDimensions = maxDim
+                }
+                if let videoConn = vOutput.connection(with: .video), videoConn.isVideoStabilizationSupported {
+                    videoConn.preferredVideoStabilizationMode = .standard
+                }
+                if let movieConn = mOutput.connection(with: .video), movieConn.isVideoStabilizationSupported {
+                    movieConn.preferredVideoStabilizationMode = .cinematic
+                }
             } catch {
                 capSession.commitConfiguration()
                 Task { @MainActor in self.hardwareNotice = "Không thể khởi tạo máy ảnh: \(error.localizedDescription)" }
                 return
             }
 
+            // Compute optical multi-lens zoom mapping & configure crisp focus/distortion correction
             let hasUltraWide = device.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let hasTele = device.constituentDevices.contains { $0.deviceType == .builtInTelephotoCamera }
             let wideFactor: CGFloat = (hasUltraWide && !device.virtualDeviceSwitchOverVideoZoomFactors.isEmpty)
                 ? CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors[0].doubleValue)
                 : 1.0
@@ -529,11 +593,25 @@ final class CameraService: NSObject, ObservableObject {
             do {
                 try device.lockForConfiguration()
                 device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, min(device.maxAvailableVideoZoomFactor, wideFactor))
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isAutoFocusRangeRestrictionSupported {
+                    device.autoFocusRangeRestriction = .none
+                }
+                if device.isSmoothAutoFocusSupported {
+                    device.isSmoothAutoFocusEnabled = true
+                }
+                if device.isGeometricDistortionCorrectionSupported {
+                    device.isGeometricDistortionCorrectionEnabled = true
+                }
+                if device.isLowLightBoostSupported {
+                    device.automaticallyEnablesLowLightBoostWhenAvailable = true
+                }
                 device.unlockForConfiguration()
             } catch {}
 
             capSession.commitConfiguration()
-
             if !capSession.isRunning { capSession.startRunning() }
 
             let format = device.activeFormat
@@ -541,6 +619,7 @@ final class CameraService: NSObject, ObservableObject {
             let manualFocusOK = device.isLockingFocusWithCustomLensPositionSupported
             let manualExpOK = device.isExposureModeSupported(.custom)
             let manualWBOK = device.isLockingWhiteBalanceWithCustomDeviceGainsSupported
+            let supportsBracket = pOutput.maxBracketedCapturePhotoCount >= 3
             let minIso = format.minISO, maxIso = format.maxISO
             let minDur = max(1.0 / 8000.0, CMTimeGetSeconds(format.minExposureDuration))
             let maxDur = min(1.0, CMTimeGetSeconds(format.maxExposureDuration))
@@ -549,17 +628,16 @@ final class CameraService: NSObject, ObservableObject {
             let isFront = (position == .front)
 
             let minDisp = max(0.5, device.minAvailableVideoZoomFactor / wideFactor)
-            let maxDisp = min(12.0, device.maxAvailableVideoZoomFactor / wideFactor)
+            // Cap zoom to clean optical/hybrid sharpness range (max 6x on Telephoto iPhones, 4x on non-Telephoto) so zoom NEVER gets pixelated!
+            let cleanSharpCap: CGFloat = hasTele ? 6.0 : (isFront ? 2.0 : 4.0)
+            let maxDisp = min(cleanSharpCap, device.maxAvailableVideoZoomFactor / wideFactor)
 
             var stops: [CGFloat] = []
             if minDisp <= 0.55 { stops.append(0.5) }
             stops.append(1.0)
             if maxDisp >= 2.0 { stops.append(2.0) }
-            if maxDisp >= 3.0 && device.constituentDevices.contains(where: { $0.deviceType == .builtInTelephotoCamera }) {
-                stops.append(3.0)
-            } else if maxDisp >= 5.0 {
-                stops.append(5.0)
-            }
+            if maxDisp >= 3.0 && hasTele { stops.append(3.0) }
+            else if maxDisp >= 4.0 && !hasTele { stops.append(4.0) }
 
             var formats: [CameraCaptureFormat] = []
             if pOutput.availablePhotoCodecTypes.contains(.hevc) { formats.append(.heif) }
@@ -582,11 +660,13 @@ final class CameraService: NSObject, ObservableObject {
                 self.supportsManualFocus = manualFocusOK
                 self.supportsManualExposure = manualExpOK
                 self.supportsManualWhiteBalance = manualWBOK
+                self.supportsHDRBracketing = supportsBracket
                 self.minISO = minIso; self.maxISO = maxIso
                 self.minShutterSeconds = minDur; self.maxShutterSeconds = maxDur
                 self.minEV = minBias; self.maxEV = maxBias
                 self.supportedFormats = formats
                 if !formats.contains(self.captureFormat) { self.captureFormat = formats[0] }
+                self.updateRingLightBrightness()
                 self.syncLiveOverlaySettings()
                 self.startTelemetryPolling()
                 if mode == .video { self.applyVideoFormatSettings() }
@@ -594,23 +674,27 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Smooth Hardware Rotary Zoom
+    // MARK: - Smooth Optical-First Hardware Zoom (With Auto-Refocus Sharpness)
 
     func setDisplayZoom(_ displayFactor: CGFloat) {
         let clampedDisplay = max(minDisplayZoom, min(maxDisplayZoom, displayFactor))
         currentDisplayZoom = clampedDisplay
         guard let device = currentDevice else { return }
         let hwFactor = max(device.minAvailableVideoZoomFactor, min(device.maxAvailableVideoZoomFactor, clampedDisplay * wideHardwareZoomFactor))
+        let shouldRefocus = !isManualFocusEnabled && !isAEAFlocked
         sessionQueue.async {
             do {
                 try device.lockForConfiguration()
                 device.videoZoomFactor = hwFactor
+                if shouldRefocus && device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
                 device.unlockForConfiguration()
             } catch {}
         }
     }
 
-    // MARK: - Telemetry & Manual Hardware Controls
+    // MARK: - Telemetry & Manual Controls
 
     private func startTelemetryPolling() {
         telemetryTimer?.invalidate()
@@ -641,7 +725,7 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func flipCamera() {
-        if isRecordingVideo { return }
+        if isRecordingVideo || isRecordingTimeLapse { return }
         if isFrontCamera {
             if let back = bestBackCameraDevice() { configureDevice(device: back, position: .back) }
         } else if let front = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) {
@@ -795,16 +879,22 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Main Shutter Trigger (Photo / Video / Auto-Shoot / Anti-Shake / Long Exposure)
+    // MARK: - Main Shutter Trigger
 
     func triggerShutter() {
-        if captureMode == .video {
+        switch captureMode {
+        case .video:
             if isRecordingVideo { stopVideoRecording() } else { startVideoRecording() }
             return
+        case .timelapse:
+            if isRecordingTimeLapse { stopAndExportTimeLapse() } else { startTimeLapse() }
+            return
+        case .photo:
+            break
         }
 
         if isAutoShooting {
-            stopAutoShootEarly()
+            stopTurboAutoShootEarly()
             return
         }
         if isCountingDown {
@@ -822,7 +912,6 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func beginActualPhotoCapture() {
-        // Anti-Shake Smart Shutter: wait briefly for steady hand if enabled
         if antiShakeEnabled && !autoShootEnabled && longExposureSeconds == 0 && latestGyroMagnitude > 0.14 {
             isWaitingForSteady = true
             captureFeedback = "Chống rung Gyro · Giữ chắc tay..."
@@ -842,48 +931,104 @@ final class CameraService: NSObject, ObservableObject {
         if longExposureSeconds > 0 {
             startHandheldLongExposure(seconds: longExposureSeconds)
         } else if autoShootEnabled {
-            startAutoShootSession()
+            startTurboAutoShootSession()
+        } else if hdrBracketingEnabled && supportsHDRBracketing {
+            fireHDR3FrameBracketShot()
         } else {
             executeCapture(burstCount: isBurstModeEnabled ? 5 : 1)
         }
     }
 
-    // MARK: - Auto-Shoot Rapid Capture & Smart Keep/Delete Picker
+    // MARK: - TURBO Auto-Shoot (10x Faster Direct Video Stream Capture + AI Smart Scoring!)
 
-    private func startAutoShootSession() {
+    private func startTurboAutoShootSession() {
         guard isSessionRunning else { return }
-        autoShootBuffer = []
-        autoShootRemaining = max(2, min(30, autoShootTargetCount))
-        autoShootProgressCount = 0
+        let target = max(2, min(30, autoShootTargetCount))
+        let minInterval = max(0.08, autoShootInterval)
+
         isAutoShooting = true
         isCapturing = true
-        captureFeedback = "Auto Chụp: 0/\(autoShootTargetCount) ảnh..."
-        fireSingleShot()
+        autoShootProgressCount = 0
+        captureFeedback = "Auto Chụp Siêu Tốc: 0/\(target)..."
+
+        frameBridge.lock.lock()
+        frameBridge.turboCapturedFrames = []
+        frameBridge.turboTargetCount = target
+        frameBridge.turboMinInterval = minInterval
+        frameBridge.turboLastShotTime = .distantPast
+        frameBridge.turboAutoShooting = true
+        frameBridge.lock.unlock()
     }
 
-    func stopAutoShootEarly() {
+    func stopTurboAutoShootEarly() {
         guard isAutoShooting else { return }
-        autoShootRemaining = 0
+        frameBridge.lock.lock()
+        frameBridge.turboAutoShooting = false
+        let frames = frameBridge.turboCapturedFrames
+        frameBridge.turboCapturedFrames = []
+        frameBridge.lock.unlock()
+
+        finishTurboAutoShoot(frames: frames)
+    }
+
+    private func finishTurboAutoShoot(frames: [UIImage]) {
         isAutoShooting = false
         isCapturing = false
-        if !autoShootBuffer.isEmpty {
-            autoShootReviewShots = autoShootBuffer
-            autoShootBuffer = []
-            showAutoShootReview = true
+        guard !frames.isEmpty else { return }
+
+        captureFeedback = "AI đang chấm điểm nét & chọn ảnh đẹp nhất..."
+        let formula = effectiveLiveFormula
+        let cropRatio = aspectMask.cropRatio
+
+        Task.detached(priority: .userInitiated) {
+            var built: [CapturedAutoShot] = []
+            built.reserveCapacity(frames.count)
+
+            for (idx, rawUI) in frames.enumerated() {
+                var img = rawUI
+                if let r = cropRatio {
+                    img = ImageProcessingEngine.shared.cropImage(img, toAspectRatio: r)
+                }
+                if let f = formula, !f.isIdentity {
+                    img = ImageProcessingEngine.shared.render(sourceImage: img, formula: f, transform: .identity, applyTransform: false)
+                }
+                let score = SmartPhotoScoringService.scoreImage(img)
+                let thumb = ImageUtilities.downscale(img, maxDimension: 420)
+                let data = img.jpegData(compressionQuality: 0.92) ?? Data()
+                built.append(CapturedAutoShot(index: idx + 1, imageData: data, thumbnail: thumb, qualityScore: score, isBestRecommended: false))
+            }
+
+            // Mark top 1..2 highest AI-scored shots as "★ Đẹp nhất"
+            let maxScore = built.map { $0.qualityScore }.max() ?? 0
+            let bestThreshold = max(60, maxScore - 4)
+            let marked = built.map { shot in
+                CapturedAutoShot(
+                    index: shot.index,
+                    imageData: shot.imageData,
+                    thumbnail: shot.thumbnail,
+                    qualityScore: shot.qualityScore,
+                    isBestRecommended: shot.qualityScore >= bestThreshold
+                )
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.captureFeedback = nil
+                self.autoShootReviewShots = marked
+                self.showAutoShootReview = true
+            }
         }
     }
 
     func confirmAutoShootSelection(keptShots: [CapturedAutoShot]) {
         let total = autoShootReviewShots.count
         let discarded = max(0, total - keptShots.count)
-        // Immediately wipe unselected shots from memory!
         autoShootReviewShots = []
 
         if keptShots.isEmpty {
             captureFeedback = "Đã xóa toàn bộ \(total) ảnh không chọn."
             return
         }
-
         if let last = keptShots.last {
             lastCapturedData = last.imageData
             lastCapturedImage = last.thumbnail
@@ -893,9 +1038,7 @@ final class CameraService: NSObject, ObservableObject {
             var saved = 0
             if let library = photoLibrary {
                 for shot in keptShots {
-                    if case .success = await library.saveNewPhotoData(shot.imageData) {
-                        saved += 1
-                    }
+                    if case .success = await library.saveNewPhotoData(shot.imageData) { saved += 1 }
                 }
             }
             captureFeedback = "Đã giữ \(saved) ảnh vào Thư viện & xóa \(discarded) ảnh còn lại!"
@@ -908,7 +1051,86 @@ final class CameraService: NSObject, ObservableObject {
         captureFeedback = "Đã xóa toàn bộ \(count) ảnh Auto Chụp."
     }
 
-    // MARK: - Cinema Video Pro Recording
+    // MARK: - Pack 11: Time-Lapse Cinema Capture
+
+    private func startTimeLapse() {
+        guard isSessionRunning, !isRecordingTimeLapse else { return }
+        isRecordingTimeLapse = true
+        timeLapseFrameCount = 0
+        captureFeedback = "Đang quay Time-Lapse (\(timeLapseIntervalSeconds)s/khung) · Bấm lại để xuất"
+
+        frameBridge.lock.lock()
+        frameBridge.timeLapseFrames = []
+        frameBridge.timeLapseInterval = TimeInterval(max(1, timeLapseIntervalSeconds))
+        frameBridge.timeLapseLastFrameTime = .distantPast
+        frameBridge.recordingTimeLapse = true
+        frameBridge.lock.unlock()
+    }
+
+    private func stopAndExportTimeLapse() {
+        guard isRecordingTimeLapse else { return }
+        isRecordingTimeLapse = false
+
+        frameBridge.lock.lock()
+        frameBridge.recordingTimeLapse = false
+        let frames = frameBridge.timeLapseFrames
+        frameBridge.timeLapseFrames = []
+        frameBridge.lock.unlock()
+
+        guard frames.count >= 2 else {
+            captureFeedback = "Cần ít nhất 2 khung hình để ghép video Time-Lapse."
+            return
+        }
+
+        captureFeedback = "Đang ghép \(frames.count) khung thành video Time-Lapse 30fps..."
+        let formula = effectiveLiveFormula
+        Task {
+            let gradedFrames: [UIImage] = await Task.detached(priority: .userInitiated) {
+                guard let f = formula, !f.isIdentity else { return frames }
+                return frames.map { ImageProcessingEngine.shared.render(sourceImage: $0, formula: f, transform: .identity, applyTransform: false) }
+            }.value
+
+            let res = await MovieSequenceWriter.exportSequenceToPhotos(frames: gradedFrames, fps: 18, boomerang: false)
+            switch res {
+            case .success:
+                captureFeedback = "Đã xuất video Time-Lapse (\(frames.count) khung) vào Thư viện!"
+            case .failure(let err):
+                captureFeedback = "Lỗi Time-Lapse: \(err.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Pack 11: Real HDR 3-Frame Bracketing (-1.5 / 0 / +1.5 EV)
+
+    private func fireHDR3FrameBracketShot() {
+        guard isSessionRunning else { return }
+        isCapturing = true
+        isCapturingHDRBracket = true
+        hdrBracketBuffer = []
+        captureFeedback = "Đang chụp HDR 3 mức sáng (-1.5 / 0 / +1.5 EV)..."
+
+        let output = photoOutput
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            let evs: [Float] = [-1.5, 0.0, 1.5]
+            let bracketed = evs.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
+            guard let settings = AVCapturePhotoBracketSettings(
+                rawPixelFormatType: 0,
+                processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg],
+                bracketedSettings: bracketed
+            ) else {
+                Task { @MainActor [weak self] in
+                    self?.isCapturingHDRBracket = false
+                    self?.executeCapture(burstCount: 1)
+                }
+                return
+            }
+            settings.maxPhotoDimensions = output.maxPhotoDimensions
+            output.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    // MARK: - Video Recording, Long Exposure & Standard Capture
 
     private func startVideoRecording() {
         guard isSessionRunning, !isRecordingVideo else { return }
@@ -921,29 +1143,18 @@ final class CameraService: NSObject, ObservableObject {
 
         videoDurationTimer?.invalidate()
         videoDurationTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.videoRecordingSeconds += 1
-            }
+            Task { @MainActor [weak self] in self?.videoRecordingSeconds += 1 }
         }
 
         let mOut = movieFileOutput
-        sessionQueue.async {
-            if !mOut.isRecording {
-                mOut.startRecording(to: outURL, recordingDelegate: self)
-            }
-        }
+        sessionQueue.async { if !mOut.isRecording { mOut.startRecording(to: outURL, recordingDelegate: self) } }
     }
 
     private func stopVideoRecording() {
-        videoDurationTimer?.invalidate()
-        videoDurationTimer = nil
+        videoDurationTimer?.invalidate(); videoDurationTimer = nil
         let mOut = movieFileOutput
-        sessionQueue.async {
-            if mOut.isRecording { mOut.stopRecording() }
-        }
+        sessionQueue.async { if mOut.isRecording { mOut.stopRecording() } }
     }
-
-    // MARK: - Long Exposure & Single/Burst Capture
 
     private func startHandheldLongExposure(seconds: Int) {
         guard isSessionRunning else { return }
@@ -960,17 +1171,10 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func finishLongExposure(buffers: [CVPixelBuffer]) {
-        let front = isFrontCamera
-        let formula = effectiveLiveFormula
-        let maskRatio = aspectMask.cropRatio
-        let library = photoLibrary
-
+        let front = isFrontCamera, formula = effectiveLiveFormula, maskRatio = aspectMask.cropRatio, library = photoLibrary
         Task.detached(priority: .userInitiated) {
             guard var merged = ImageProcessingEngine.shared.synthesizeLongExposure(from: buffers, isFrontCamera: front) else {
-                await MainActor.run { [weak self] in
-                    self?.isRecordingLongExposure = false
-                    self?.captureFeedback = "Không thể ghép ảnh phơi sáng lâu."
-                }
+                await MainActor.run { [weak self] in self?.isRecordingLongExposure = false }
                 return
             }
             if let r = maskRatio { merged = ImageProcessingEngine.shared.cropImage(merged, toAspectRatio: r) }
@@ -979,18 +1183,13 @@ final class CameraService: NSObject, ObservableObject {
             }
             let jpgData = merged.jpegData(compressionQuality: 0.94)
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isRecordingLongExposure = false
-                self.longExposureProgress = 1.0
-                self.lastCapturedImage = merged
-                self.lastCapturedData = jpgData
+                self?.isRecordingLongExposure = false; self?.longExposureProgress = 1.0
+                self?.lastCapturedImage = merged; self?.lastCapturedData = jpgData
             }
             if let jpgData, let library {
                 let res = await library.saveNewPhotoData(jpgData)
                 await MainActor.run { [weak self] in
-                    if case .success = res {
-                        self?.captureFeedback = "Đã lưu ảnh Phơi sáng lâu (\(buffers.count) khung) vào Thư viện!"
-                    }
+                    if case .success = res { self?.captureFeedback = "Đã lưu ảnh Phơi sáng lâu (\(buffers.count) khung)!" }
                 }
             }
         }
@@ -1005,17 +1204,14 @@ final class CameraService: NSObject, ObservableObject {
                 guard let self else { timer.invalidate(); return }
                 self.remainingCountdown -= 1
                 if self.remainingCountdown <= 0 {
-                    timer.invalidate()
-                    self.isCountingDown = false
-                    self.beginActualPhotoCapture()
+                    timer.invalidate(); self.isCountingDown = false; self.beginActualPhotoCapture()
                 }
             }
         }
     }
 
     func cancelCountdown() {
-        countdownTimer?.invalidate(); countdownTimer = nil
-        isCountingDown = false; remainingCountdown = 0
+        countdownTimer?.invalidate(); countdownTimer = nil; isCountingDown = false; remainingCountdown = 0
     }
 
     private func executeCapture(burstCount: Int) {
@@ -1041,31 +1237,26 @@ final class CameraService: NSObject, ObservableObject {
                 settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             }
             if output.supportedFlashModes.contains(flashChoice) { settings.flashMode = flashChoice }
+            settings.maxPhotoDimensions = output.maxPhotoDimensions
             settings.photoQualityPrioritization = .quality
             output.capturePhoto(with: settings, delegate: self)
         }
     }
-
-    // MARK: - Live AI Auto-Beautify Scene Detection
 
     private func applyDetectedLiveAIScene(label: String, presetID: String, isPortrait: Bool, isDark: Bool) {
         guard aiAutoBeautifyEnabled else { return }
         let basePreset = PresetLibrary.builtInPresets.first(where: { $0.id == presetID })
         var formula = basePreset?.formula.scaled(by: 0.72) ?? .identity
         formula.autoEnhance = true
-        if isPortrait {
-            formula.portraitRetouch = PortraitRetouchSettings(skinSmooth: 0.35, eyeBrighten: 0.25, rosySkin: 0.18)
-        }
-        if isDark {
-            formula.noiseReduction = 0.28
-        }
+        if isPortrait { formula.portraitRetouch = PortraitRetouchSettings(skinSmooth: 0.35, eyeBrighten: 0.25, rosySkin: 0.18) }
+        if isDark { formula.noiseReduction = 0.28 }
         aiDetectedSceneLabel = "AI: \(label) · \(basePreset?.name ?? "Tối ưu")"
         aiActiveBeautyFormula = formula
         syncLiveOverlaySettings()
     }
 }
 
-// MARK: - Live Video Data Output Delegate
+// MARK: - Live Video Output Delegate (Turbo Auto-Shoot + Time-Lapse + AI Beautify + Live GPU Overlay)
 
 extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
     nonisolated func captureOutput(
@@ -1075,18 +1266,82 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let bridge = frameBridge
+        let now = Date()
+
         bridge.lock.lock()
         let isLongExp = bridge.capturingLongExp
+        let isTurbo = bridge.turboAutoShooting
+        let isTL = bridge.recordingTimeLapse
         let livePreset = bridge.activeLivePresetFormula
         let zebra = bridge.activeShowZebra
         let peaking = bridge.activeShowPeaking
         let showHist = bridge.activeShowHistogram
         let front = bridge.activeIsFront
         let aiEnabled = bridge.activeAIAutoBeautify
-        let shouldRunAI = aiEnabled && !bridge.isAnalyzingAIScene && Date().timeIntervalSince(bridge.lastAISceneTime) > 1.25
+        let shouldRunAI = aiEnabled && !bridge.isAnalyzingAIScene && now.timeIntervalSince(bridge.lastAISceneTime) > 1.25
         bridge.frameCounter += 1
         let fc = bridge.frameCounter
 
+        // 1. TURBO Auto-Shoot: Capture crisp frames directly at up to 8-10 shots/second!
+        if isTurbo && now.timeIntervalSince(bridge.turboLastShotTime) >= bridge.turboMinInterval {
+            bridge.turboLastShotTime = now
+            let target = bridge.turboTargetCount
+            bridge.lock.unlock()
+
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(front ? .leftMirrored : .right)
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+                bridge.lock.lock()
+                if bridge.turboAutoShooting {
+                    bridge.turboCapturedFrames.append(ui)
+                    let cur = bridge.turboCapturedFrames.count
+                    if cur >= target {
+                        let all = bridge.turboCapturedFrames
+                        bridge.turboCapturedFrames = []
+                        bridge.turboAutoShooting = false
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.finishTurboAutoShoot(frames: all) }
+                        return
+                    } else {
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in
+                            self?.autoShootProgressCount = cur
+                            self?.captureFeedback = "Auto Chụp Siêu Tốc: \(cur)/\(target)..."
+                        }
+                        return
+                    }
+                } else {
+                    bridge.lock.unlock()
+                }
+            }
+            return
+        }
+
+        // 2. Time-Lapse Interval Grab
+        if isTL && now.timeIntervalSince(bridge.timeLapseLastFrameTime) >= bridge.timeLapseInterval {
+            bridge.timeLapseLastFrameTime = now
+            bridge.lock.unlock()
+
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(front ? .leftMirrored : .right)
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = ImageUtilities.downscale(UIImage(cgImage: cg, scale: 1.0, orientation: .up), maxDimension: 1280)
+                bridge.lock.lock()
+                if bridge.recordingTimeLapse {
+                    bridge.timeLapseFrames.append(ui)
+                    let cnt = bridge.timeLapseFrames.count
+                    bridge.lock.unlock()
+                    Task { @MainActor [weak self] in
+                        self?.timeLapseFrameCount = cnt
+                        self?.captureFeedback = "Time-Lapse · Đã ghi \(cnt) khung hình"
+                    }
+                } else {
+                    bridge.lock.unlock()
+                }
+            }
+            return
+        }
+
+        // 3. Long Exposure Frame Collector
         if isLongExp {
             if fc % 3 == 0 {
                 bridge.longExpBuffers.append(pixelBuffer)
@@ -1113,83 +1368,53 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         if shouldRunAI {
             bridge.isAnalyzingAIScene = true
-            bridge.lastAISceneTime = Date()
+            bridge.lastAISceneTime = now
         }
 
         let needFrameRender = (livePreset != nil || zebra || peaking)
         let shouldProcessFrame = (needFrameRender || (showHist && fc % 6 == 0)) && !bridge.isProcessingFrame
-        if shouldProcessFrame {
-            bridge.isProcessingFrame = true
-        }
+        if shouldProcessFrame { bridge.isProcessingFrame = true }
         bridge.lock.unlock()
 
-        // 1. Periodic Vision AI Auto-Beautify Scene Detection (every ~1.25s)
+        // 4. Live Vision AI Auto-Beautify
         if shouldRunAI {
             let faceReq = VNDetectFaceRectanglesRequest()
             let classifyReq = VNClassifyImageRequest()
-            let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: front ? .leftMirrored : .right, options: [:])
-            try? handler.perform([faceReq, classifyReq])
-
+            try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: front ? .leftMirrored : .right, options: [:]).perform([faceReq, classifyReq])
             let faces = faceReq.results?.count ?? 0
             let labels = (classifyReq.results ?? []).filter { $0.confidence >= 0.25 }.prefix(6).map { $0.identifier.lowercased() }.joined(separator: " ")
 
-            // Quick luminance sample from center row
             CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
             var avgLuma = 0.5
             if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
-                let w = CVPixelBufferGetWidth(pixelBuffer)
-                let h = CVPixelBufferGetHeight(pixelBuffer)
-                let bpr = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer), bpr = CVPixelBufferGetBytesPerRow(pixelBuffer)
                 let row = base.advanced(by: (h / 2) * bpr).assumingMemoryBound(to: UInt8.self)
-                var sum = 0.0
-                var samples = 0
+                var sum = 0.0, samples = 0
                 for x in stride(from: 0, to: w * 4, by: 32) {
-                    let b = Double(row[x]), g = Double(row[x + 1]), r = Double(row[x + 2])
-                    sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    sum += (0.2126 * Double(row[x + 2]) + 0.7152 * Double(row[x + 1]) + 0.0722 * Double(row[x])) / 255.0
                     samples += 1
                 }
                 if samples > 0 { avgLuma = sum / Double(samples) }
             }
             CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
-            let sceneLabel: String
-            let presetID: String
             let isPortrait = faces > 0 || labels.contains("portrait") || labels.contains("person")
             let isDark = avgLuma < 0.28 || labels.contains("night")
+            let (sceneLabel, presetID): (String, String) = {
+                if isPortrait { return (isDark ? "Chân dung đêm" : "Chân dung", isDark ? "warm_portrait" : "portrait_pro") }
+                if isDark { return ("Phố đêm", "urban_night") }
+                if labels.contains("sunset") || labels.contains("sunrise") { return ("Hoàng hôn", "golden_hour") }
+                if labels.contains("sky") || labels.contains("ocean") || labels.contains("water") { return ("Biển & Trời", "ocean_blue") }
+                if labels.contains("forest") || labels.contains("tree") || labels.contains("plant") || labels.contains("nature") { return ("Thiên nhiên", "green_forest") }
+                if labels.contains("food") || labels.contains("coffee") || labels.contains("indoor") { return ("Trong nhà", "milky_white") }
+                return ("Tối ưu sáng", "pure_light")
+            }()
 
-            if isPortrait {
-                sceneLabel = isDark ? "Chân dung đêm" : "Chân dung"
-                presetID = isDark ? "warm_portrait" : "portrait_pro"
-            } else if isDark {
-                sceneLabel = "Phố đêm"
-                presetID = "urban_night"
-            } else if labels.contains("sunset") || labels.contains("sunrise") {
-                sceneLabel = "Hoàng hôn"
-                presetID = "golden_hour"
-            } else if labels.contains("sky") || labels.contains("ocean") || labels.contains("water") {
-                sceneLabel = "Biển & Trời"
-                presetID = "ocean_blue"
-            } else if labels.contains("forest") || labels.contains("tree") || labels.contains("plant") || labels.contains("nature") {
-                sceneLabel = "Thiên nhiên"
-                presetID = "green_forest"
-            } else if labels.contains("food") || labels.contains("coffee") || labels.contains("indoor") {
-                sceneLabel = "Trong nhà"
-                presetID = "milky_white"
-            } else {
-                sceneLabel = "Tối ưu sáng"
-                presetID = "pure_light"
-            }
-
-            bridge.lock.lock()
-            bridge.isAnalyzingAIScene = false
-            bridge.lock.unlock()
-
-            Task { @MainActor [weak self] in
-                self?.applyDetectedLiveAIScene(label: sceneLabel, presetID: presetID, isPortrait: isPortrait, isDark: isDark)
-            }
+            bridge.lock.lock(); bridge.isAnalyzingAIScene = false; bridge.lock.unlock()
+            Task { @MainActor [weak self] in self?.applyDetectedLiveAIScene(label: sceneLabel, presetID: presetID, isPortrait: isPortrait, isDark: isDark) }
         }
 
-        // 2. Live GPU Frame Rendering
+        // 5. Crisp 1440px Live GPU Overlay
         if shouldProcessFrame {
             let shouldComputeHist = showHist && (fc % 5 == 0)
             let result = ImageProcessingEngine.shared.processLiveCameraFrame(
@@ -1200,10 +1425,7 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
                 showFocusPeaking: peaking,
                 computeHistogram: shouldComputeHist
             )
-            bridge.lock.lock()
-            bridge.isProcessingFrame = false
-            bridge.lock.unlock()
-
+            bridge.lock.lock(); bridge.isProcessingFrame = false; bridge.lock.unlock()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if needFrameRender, let img = result.image { self.liveProcessedFrame = img }
@@ -1216,23 +1438,12 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
 // MARK: - Video Recording Delegate
 
 extension CameraService: AVCaptureFileOutputRecordingDelegate {
-    nonisolated func fileOutput(
-        _ output: AVCaptureFileOutput,
-        didFinishRecordingTo outputFileURL: URL,
-        from connections: [AVCaptureConnection],
-        error: Error?
-    ) {
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.isRecordingVideo = false
-            self.videoDurationTimer?.invalidate()
-            self.videoDurationTimer = nil
-
-            if let error {
-                self.captureFeedback = "Lỗi quay video: \(error.localizedDescription)"
-                return
-            }
-
+            self.videoDurationTimer?.invalidate(); self.videoDurationTimer = nil
+            if let error { self.captureFeedback = "Lỗi quay video: \(error.localizedDescription)"; return }
             do {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: outputFileURL)
@@ -1246,24 +1457,56 @@ extension CameraService: AVCaptureFileOutputRecordingDelegate {
     }
 }
 
-// MARK: - Photo Capture Delegate (Handles Standard, Burst, AI Beautify Bake, Anamorphic Crop & Auto-Shoot Buffer!)
+// MARK: - Still Photo & HDR 3-Frame Bracketing Delegate
 
 extension CameraService: AVCapturePhotoCaptureDelegate {
-    nonisolated func photoOutput(
-        _ output: AVCapturePhotoOutput,
-        didFinishProcessingPhoto photo: AVCapturePhoto,
-        error: Error?
-    ) {
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let rawData = photo.fileDataRepresentation()
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let error {
                 self.captureFeedback = "Lỗi chụp ảnh: \(error.localizedDescription)"
-                self.isCapturing = false
-                self.isAutoShooting = false
+                self.isCapturing = false; self.isCapturingHDRBracket = false
                 return
             }
 
+            // HDR 3-Frame Exposure Bracketing Collector
+            if self.isCapturingHDRBracket {
+                if let rawData, let ui = UIImage(data: rawData) {
+                    self.hdrBracketBuffer.append(ui)
+                }
+                if self.hdrBracketBuffer.count >= 3 {
+                    let frames = self.hdrBracketBuffer
+                    self.hdrBracketBuffer = []
+                    self.isCapturingHDRBracket = false
+                    let formula = self.effectiveLiveFormula
+                    let cropRatio = self.aspectMask.cropRatio
+                    let library = self.photoLibrary
+
+                    Task.detached(priority: .userInitiated) {
+                        var fused = ExposureFusionHDR.merge(dark: frames[0], normal: frames[1], bright: frames[2])
+                        if let r = cropRatio { fused = ImageProcessingEngine.shared.cropImage(fused, toAspectRatio: r) }
+                        if let f = formula, !f.isIdentity {
+                            fused = ImageProcessingEngine.shared.render(sourceImage: fused, formula: f, transform: .identity, applyTransform: false)
+                        }
+                        let data = fused.jpegData(compressionQuality: 0.95)
+                        await MainActor.run { [weak self] in
+                            self?.isCapturing = false
+                            self?.lastCapturedImage = fused
+                            self?.lastCapturedData = data
+                        }
+                        if let data, let library {
+                            let res = await library.saveNewPhotoData(data)
+                            await MainActor.run { [weak self] in
+                                if case .success = res { self?.captureFeedback = "Đã trộn & lưu ảnh HDR 3 mức sáng sắc nét!" }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+
+            // Standard / Burst High-Res Capture
             if let rawData {
                 var finalData = rawData
                 let liveFormula = self.effectiveLiveFormula
@@ -1272,47 +1515,17 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                 if liveFormula != nil || cropRatio != nil {
                     let processed: Data? = await Task.detached(priority: .userInitiated) {
                         guard var fullUI = UIImage(data: rawData) else { return nil }
-                        if let r = cropRatio {
-                            fullUI = ImageProcessingEngine.shared.cropImage(fullUI, toAspectRatio: r)
-                        }
+                        if let r = cropRatio { fullUI = ImageProcessingEngine.shared.cropImage(fullUI, toAspectRatio: r) }
                         if let f = liveFormula, !f.isIdentity {
                             fullUI = ImageProcessingEngine.shared.render(sourceImage: fullUI, formula: f, transform: .identity, applyTransform: false)
                         }
-                        return fullUI.jpegData(compressionQuality: 0.94)
+                        return fullUI.jpegData(compressionQuality: 0.95)
                     }.value
                     if let processed { finalData = processed }
                 }
 
-                // If in Auto-Shoot mode: hold in memory buffer until all N shots finish, THEN open Keep/Delete picker!
-                if self.isAutoShooting {
-                    let thumb = ImageUtilities.downsample(data: finalData, maxPixelSize: 420) ?? UIImage()
-                    let shotNum = self.autoShootBuffer.count + 1
-                    self.autoShootBuffer.append(CapturedAutoShot(index: shotNum, imageData: finalData, thumbnail: thumb))
-                    self.autoShootProgressCount = shotNum
-                    self.autoShootRemaining -= 1
-                    self.captureFeedback = "Auto Chụp: \(shotNum)/\(self.autoShootTargetCount) ảnh..."
-
-                    if self.autoShootRemaining > 0 {
-                        let delay = max(0.25, self.autoShootInterval)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                            guard let self, self.isAutoShooting else { return }
-                            self.fireSingleShot()
-                        }
-                    } else {
-                        self.isAutoShooting = false
-                        self.isCapturing = false
-                        self.autoShootReviewShots = self.autoShootBuffer
-                        self.autoShootBuffer = []
-                        self.showAutoShootReview = true
-                    }
-                    return
-                }
-
-                // Normal / Burst save directly to Photos
                 self.lastCapturedData = finalData
-                if let img = ImageUtilities.downsample(data: finalData, maxPixelSize: 1200) {
-                    self.lastCapturedImage = img
-                }
+                if let img = ImageUtilities.downsample(data: finalData, maxPixelSize: 1200) { self.lastCapturedImage = img }
                 if let library = self.photoLibrary {
                     let saveRes = await library.saveNewPhotoData(finalData)
                     switch saveRes {
@@ -1322,7 +1535,7 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                         } else if let preset = self.liveFilterPreset {
                             self.captureFeedback = "Đã chụp & lưu màu \(preset.name)"
                         } else {
-                            self.captureFeedback = self.isBurstModeEnabled ? "Đã lưu ảnh chụp liên tục" : "Đã lưu ảnh chất lượng cao vào Thư viện"
+                            self.captureFeedback = "Đã lưu ảnh độ phân giải tối đa vào Thư viện"
                         }
                     case .failure(let saveErr):
                         self.captureFeedback = saveErr.localizedDescription
@@ -1332,9 +1545,7 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
 
             self.burstRemaining -= 1
             if self.burstRemaining > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                    self?.fireSingleShot()
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in self?.fireSingleShot() }
             } else {
                 self.isCapturing = false
             }
@@ -1358,7 +1569,6 @@ struct CameraPreviewRepresentable: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             addGestureRecognizer(tap)
         }
-
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

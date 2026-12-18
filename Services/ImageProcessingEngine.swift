@@ -128,9 +128,10 @@ final class ImageProcessingEngine: @unchecked Sendable {
         var ci = CIImage(cvPixelBuffer: pixelBuffer)
         ci = ci.oriented(isFrontCamera ? .leftMirrored : .right)
 
+        // Crisp Retina live preview (up to 1440px instead of blurry 720px)
         let maxSide = max(ci.extent.width, ci.extent.height)
-        if maxSide > 720 {
-            let scale = 720.0 / maxSide
+        if maxSide > 1440 {
+            let scale = 1440.0 / maxSide
             ci = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
         }

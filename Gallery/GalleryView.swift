@@ -110,7 +110,6 @@ struct GalleryView: View {
                     }
                     .frame(maxHeight: .infinity)
                 }
-                .padding(.bottom, 76)
             }
             .navigationBarHidden(true)
             .onAppear {

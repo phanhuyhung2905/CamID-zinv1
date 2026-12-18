@@ -59,7 +59,7 @@ struct PersonalProfileView: View {
                                 Text("Nhiếp ảnh trong tầm tay · Ngoại tuyến 100%")
                                     .font(.caption)
                                     .foregroundStyle(CamIDTheme.champagneGold)
-                                Text("Không cần đăng nhập · Bảo toàn ảnh gốc")
+                                Text("Tác giả: Phan Huy Hùng · Bảo toàn ảnh gốc")
                                     .font(.caption2)
                                     .foregroundStyle(CamIDTheme.textSecondary)
                             }
@@ -121,13 +121,13 @@ struct PersonalProfileView: View {
                                 showSettingsSheet = true
                             }
                             Divider().overlay(Color.white.opacity(0.08))
-                            menuRow(icon: "info.circle.fill", title: "Giới thiệu CamID", subtitle: "Phiên bản 1.0 · Công nghệ xử lý ảnh Core Image & Metal") {
+                            menuRow(icon: "info.circle.fill", title: "Giới thiệu CamID", subtitle: "Tác giả: Phan Huy Hùng · Phiên bản 1.0 (zinv1)") {
                                 showAboutSheet = true
                             }
                         }
                         .camIDCard(cornerRadius: 18)
 
-                        Spacer(minLength: 92)
+                        Spacer(minLength: 20)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -473,7 +473,7 @@ struct AboutCamIDSheet: View {
                         BrandAvatarView(size: 92)
                             .padding(.top, 16)
 
-                        VStack(spacing: 4) {
+                        VStack(spacing: 5) {
                             Text("CamID")
                                 .font(.title.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
@@ -485,15 +485,37 @@ struct AboutCamIDSheet: View {
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
 
+                        // Author Credit Card
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                                .font(.title2)
+                                .foregroundStyle(CamIDTheme.champagneGold)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("TÁC GIẢ & PHÁT TRIỂN")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                                Text("Phan Huy Hùng")
+                                    .font(.headline.bold())
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                Text("Thiết kế & phát triển độc quyền ứng dụng CamID (zinv1)")
+                                    .font(.caption2)
+                                    .foregroundStyle(CamIDTheme.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .camIDCard(cornerRadius: 16)
+
                         VStack(alignment: .leading, spacing: 10) {
                             Text("CamID là ứng dụng nhiếp ảnh & chỉnh màu cao cấp hoạt động hoàn toàn ngoại tuyến ngay trên iPhone:")
                                 .font(.subheadline)
                                 .foregroundStyle(CamIDTheme.pureWhite)
-                            bullet("63 bộ màu độc quyền có công thức riêng biệt theo 10 phong cách.")
-                            bullet("Bộ xử lý Core Image & Metal không phá hủy ảnh gốc, nội suy chính xác cường độ 0–100%.")
-                            bullet("Máy ảnh AVFoundation thông số phần cứng thật (ISO, màn trập, EV, lấy nét, cân bằng trắng).")
-                            bullet("Phòng chỉnh màu nâng cao: Đường cong RGB từng kênh, HSL 8 dải, Chia tông, Chọn lọc màu & Làm mờ hậu cảnh.")
-                            bullet("Phân tích EXIF thực tế, biểu đồ Histogram, Vision & 14 bài học nhiếp ảnh tiếng Việt.")
+                            bullet("63 bộ màu độc quyền có công thức riêng biệt theo 10 phong cách, áp dụng trực tiếp trên cả Máy ảnh & Trình chỉnh sửa.")
+                            bullet("Máy ảnh chuyên nghiệp AVFoundation sắc nét tối đa cảm biến, Zoom thước ống kính quang học, Chụp HDR 3 ảnh gộp, Time-Lapse điện ảnh & Đèn Selfie vòng sáng.")
+                            bullet("Chế độ Auto Chụp siêu tốc kèm AI tự chấm điểm chọn ảnh đẹp nhất (★), xóa nhanh ảnh dư & dựng Video Boomerang 1 chạm.")
+                            bullet("AI tự nhận diện cảnh & tối ưu ảnh đẹp trước khi chụp, định vị GPS Giờ Vàng / Giờ Xanh tự động nhận biết khu vực đang đứng.")
+                            bullet("Phòng chỉnh màu nâng cao: Đường cong RGB từng kênh, HSL 8 dải, Chia tông, Khung EXIF Leica/Polaroid, 3D LUT (.cube), Mã QR công thức & Nén ảnh hàng loạt.")
+                            bullet("Phân tích EXIF thực tế, biểu đồ Histogram, Kho riêng tư Face ID & 14 bài học nhiếp ảnh tiếng Việt.")
                         }
                         .padding(16)
                         .camIDCard()

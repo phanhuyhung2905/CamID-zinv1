@@ -483,7 +483,6 @@ struct PhotoEditorView: View {
                 .overlay(Rectangle().frame(height: 0.7).foregroundStyle(Color.white.opacity(0.08)), alignment: .top)
             }
             .background(CamIDTheme.charcoalBlack)
-            .padding(.bottom, 76)
         }
     }
 

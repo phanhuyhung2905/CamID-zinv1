@@ -6,13 +6,14 @@ struct RootTabView: View {
     @ObservedObject var editorVM: PhotoEditorViewModel
     @ObservedObject var preferences: PreferencesStore
 
-    // Default to Chỉnh ảnh (Priority #1) so users immediately enter the signature workflow
-    @State private var selectedTab: CamIDTab = .editor
+    // Default startup screen: Máy ảnh (Camera)
+    @State private var selectedTab: CamIDTab = .camera
     @Namespace private var tabNamespace
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Group {
+        VStack(spacing: 0) {
+            // Strictly bounded content area so bottom bar NEVER overlaps or hides controls
+            ZStack {
                 switch selectedTab {
                 case .camera:
                     CameraView(
@@ -75,10 +76,12 @@ struct RootTabView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
-            // Luxury 5-Tab Navigation Bar
+            // Fixed-height docked luxury 5-tab bar (never overlaps content!)
             bottomNavigationBar
         }
+        .background(CamIDTheme.deepBlack.ignoresSafeArea())
         .preferredColorScheme(.dark)
     }
 
@@ -121,7 +124,7 @@ struct RootTabView: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .background(
-            CamIDTheme.deepBlack.opacity(0.96)
+            CamIDTheme.deepBlack
                 .overlay(Rectangle().frame(height: 0.7).foregroundStyle(Color.white.opacity(0.09)), alignment: .top)
                 .ignoresSafeArea(edges: .bottom)
         )

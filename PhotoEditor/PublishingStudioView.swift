@@ -154,10 +154,35 @@ struct PublishingAndLUTStudioSheet: View {
     @State private var collageSpacing: CGFloat = 14
     @State private var collageBackground: CollageBackground = .dark
 
+    // Pack 12: Batch Resize & Smart Compress State
+    @State private var batchPickerItems: [PhotosPickerItem] = []
+    @State private var batchTargetMaxEdge: BatchMaxEdge = .px1600
+    @State private var batchQuality: Double = 0.82
+    @State private var batchFormat: ExportImageFormat = .jpeg
+    @State private var isBatchCompressing = false
+    @State private var batchProgressText: String? = nil
+
     enum StudioTab: String, CaseIterable {
-        case lutAndQR = "LUT & Mã QR"
-        case carousel = "Tách Carousel"
+        case lutAndQR = "LUT & QR"
+        case carousel = "Carousel"
         case collage = "Ghép khung"
+        case batchResize = "Nén ảnh"
+    }
+
+    enum BatchMaxEdge: String, CaseIterable, Identifiable {
+        case px1080 = "1080px"
+        case px1600 = "1600px"
+        case px2048 = "2048px"
+        case original = "Giữ gốc"
+        var id: String { rawValue }
+        var maxPixels: CGFloat? {
+            switch self {
+            case .px1080: return 1080
+            case .px1600: return 1600
+            case .px2048: return 2048
+            case .original: return nil
+            }
+        }
     }
 
     enum CollageLayout: String, CaseIterable, Identifiable {
@@ -214,6 +239,8 @@ struct PublishingAndLUTStudioSheet: View {
                                 carouselSplitSection
                             case .collage:
                                 collageStudioSection
+                            case .batchResize:
+                                batchResizeSection
                             }
                         }
                         .padding(.horizontal, 16)
@@ -583,6 +610,151 @@ struct PublishingAndLUTStudioSheet: View {
                     let row = CGFloat(i / 2)
                     drawAspectFill(img, in: CGRect(x: pad + col * (cellW + pad), y: pad + row * (cellH + pad), width: cellW, height: cellH), ctx: cg)
                 }
+            }
+        }
+    }
+
+    // MARK: - 4. Pack 12: Batch Resize & Smart Compress (Up to 20 Photos)
+
+    private var batchResizeSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("NÉN & ĐỔI KÍCH THƯỚC HÀNG LOẠT (TỐI ĐA 20 ẢNH)")
+                .font(.caption.bold())
+                .foregroundStyle(CamIDTheme.champagneGold)
+
+            Text("Giảm dung lượng ảnh siêu nhanh để gửi Zalo / Facebook / lưu trữ mà vẫn giữ độ nét đẹp. Ảnh gốc của bạn vẫn được bảo toàn nguyên vẹn.")
+                .font(.caption)
+                .foregroundStyle(CamIDTheme.textSecondary)
+
+            PhotosPicker(selection: $batchPickerItems, maxSelectionCount: 20, matching: .images) {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.stack.3d.up.fill")
+                    Text(batchPickerItems.isEmpty ? "Chọn tối đa 20 ảnh để nén" : "Đã chọn \(batchPickerItems.count) ảnh · Bấm để chọn lại")
+                        .font(.caption.bold())
+                }
+                .foregroundStyle(CamIDTheme.deepBlack)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(CamIDTheme.champagneGold, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // Target Resolution
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Cạnh dài tối đa")
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.textSecondary)
+                Picker("Cạnh dài tối đa", selection: $batchTargetMaxEdge) {
+                    ForEach(BatchMaxEdge.allCases) { edge in
+                        Text(edge.rawValue).tag(edge)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            // Target Format
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Định dạng nén")
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.textSecondary)
+                Picker("Định dạng nén", selection: $batchFormat) {
+                    ForEach(ExportImageFormat.allCases) { fmt in
+                        Text(fmt.displayName).tag(fmt)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            // Quality Slider
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Chất lượng nén")
+                        .font(.caption.bold())
+                        .foregroundStyle(CamIDTheme.pureWhite)
+                    Spacer()
+                    Text("\(Int((batchQuality * 100).rounded()))%")
+                        .font(.caption.bold())
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                }
+                Slider(value: $batchQuality, in: 0.60...0.95, step: 0.05)
+                    .tint(CamIDTheme.champagneGold)
+            }
+
+            if let progress = batchProgressText {
+                HStack(spacing: 8) {
+                    if isBatchCompressing {
+                        ProgressView().tint(CamIDTheme.champagneGold)
+                    }
+                    Text(progress)
+                        .font(.caption.bold())
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+
+            ChampagnePrimaryButton(
+                title: isBatchCompressing ? "Đang nén ảnh..." : "Bắt đầu nén & lưu \(batchPickerItems.count) ảnh",
+                icon: "arrow.down.right.and.arrow.up.left",
+                isDisabled: batchPickerItems.isEmpty || isBatchCompressing
+            ) {
+                runBatchCompress()
+            }
+        }
+        .padding(14)
+        .camIDCard()
+    }
+
+    private func runBatchCompress() {
+        let items = batchPickerItems
+        guard !items.isEmpty, !isBatchCompressing else { return }
+        isBatchCompressing = true
+        batchProgressText = "Đang chuẩn bị \(items.count) ảnh..."
+        let targetMax = batchTargetMaxEdge.maxPixels
+        let quality = batchQuality
+        let format = batchFormat
+
+        Task {
+            var totalOriginalBytes: Int64 = 0
+            var totalCompressedBytes: Int64 = 0
+            var savedCount = 0
+
+            for (idx, item) in items.enumerated() {
+                await MainActor.run {
+                    batchProgressText = "Đang nén ảnh \(idx + 1)/\(items.count)..."
+                }
+                guard let rawData = try? await item.loadTransferable(type: Data.self) else { continue }
+                totalOriginalBytes += Int64(rawData.count)
+
+                let outData: Data? = await Task.detached(priority: .userInitiated) {
+                    let img: UIImage?
+                    if let maxPx = targetMax {
+                        img = ImageUtilities.downsample(data: rawData, maxPixelSize: maxPx)
+                    } else {
+                        img = UIImage(data: rawData).map { ImageUtilities.normalizedOrientation($0) }
+                    }
+                    guard let finalImg = img else { return nil }
+                    return ImageUtilities.encode(finalImg, format: format, quality: quality)
+                }.value
+
+                if let encoded = outData {
+                    totalCompressedBytes += Int64(encoded.count)
+                    let res = await photoLibrary.saveNewPhotoData(encoded)
+                    if case .success = res {
+                        savedCount += 1
+                    }
+                }
+            }
+
+            let savedMB = Double(max(0, totalOriginalBytes - totalCompressedBytes)) / (1024.0 * 1024.0)
+            let origMB = Double(totalOriginalBytes) / (1024.0 * 1024.0)
+            let newMB = Double(totalCompressedBytes) / (1024.0 * 1024.0)
+
+            await MainActor.run {
+                isBatchCompressing = false
+                batchPickerItems = []
+                batchProgressText = String(
+                    format: "Hoàn tất %d ảnh · %.1f MB → %.1f MB (Tiết kiệm %.1f MB)",
+                    savedCount, origMB, newMB, savedMB
+                )
+                studioStatus = "Đã nén & lưu \(savedCount) ảnh vào Thư viện Ảnh!"
             }
         }
     }

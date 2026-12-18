@@ -41,7 +41,7 @@ struct LearningHubView: View {
 
                         learningCenterSection
 
-                        Spacer(minLength: 92)
+                        Spacer(minLength: 20)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -147,30 +147,73 @@ struct LearningHubView: View {
         }
     }
 
-    // MARK: - Golden Hour & Blue Hour Offline Astronomy Card
+    // MARK: - Golden Hour & Blue Hour Offline Astronomy Card (Auto GPS Place & Current Light Zone)
 
     private var goldenHourCard: some View {
         let s = goldenHourService.schedule
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
                     Label("LỊCH GIỜ VÀNG & GIỜ XANH", systemImage: "sun.horizon.fill")
                         .font(.caption.bold())
                         .foregroundStyle(CamIDTheme.champagneGold)
-                    Text(s.nextHighlightLabel)
+
+                    // Exact Detected Place + Region
+                    HStack(spacing: 5) {
+                        Image(systemName: goldenHourService.isUsingGPS ? "mappin.and.ellipse" : "building.2.fill")
+                            .font(.caption2)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                        Text(s.locationName)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(CamIDTheme.pureWhite)
+                            .lineLimit(1)
+                    }
+                    Text("\(s.regionSubtitle) · \(s.coordinateText)")
                         .font(.caption2)
-                        .foregroundStyle(CamIDTheme.pureWhite)
+                        .foregroundStyle(CamIDTheme.textSecondary)
                 }
                 Spacer()
                 Button {
                     goldenHourService.requestGPSLocation()
                 } label: {
-                    Label(goldenHourService.isUsingGPS ? "GPS" : "Định vị", systemImage: "location.fill")
-                        .font(.caption2.bold())
-                        .foregroundStyle(goldenHourService.isUsingGPS ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(goldenHourService.isUsingGPS ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                    HStack(spacing: 4) {
+                        if goldenHourService.isLocating {
+                            ProgressView().scaleEffect(0.65).tint(CamIDTheme.deepBlack)
+                        } else {
+                            Image(systemName: "location.fill")
+                        }
+                        Text(goldenHourService.isUsingGPS ? "GPS Bật" : "Định vị")
+                    }
+                    .font(.caption2.bold())
+                    .foregroundStyle(goldenHourService.isUsingGPS ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(goldenHourService.isUsingGPS ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
                 }
+            }
+
+            // Current Lighting Zone Live Banner (Shows EXACT current zone: Blue Hour / Golden Hour / Daylight / Night)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(hex: s.currentZoneHex))
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hiện tại: \(s.currentLightingZoneTitle)")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color(hex: s.currentZoneHex))
+                    Text(s.nextHighlightLabel)
+                        .font(.caption2)
+                        .foregroundStyle(CamIDTheme.textSecondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 12))
+
+            if let err = goldenHourService.gpsErrorText {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(CamIDTheme.dangerRed)
             }
 
             // Quick Vietnam City Picker

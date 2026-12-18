@@ -5,10 +5,14 @@ struct CapturedAutoShot: Identifiable {
     let index: Int
     let imageData: Data
     let thumbnail: UIImage
+    let qualityScore: Int
+    let isBestRecommended: Bool
 }
 
 /// Review sheet shown immediately after Auto-Shoot completes:
-/// Keep ONLY the user's selected photos into iPhone Photos; all unselected shots are permanently discarded!
+/// - AI Smart Culling scores every shot & flags the sharpest, best-lit frames ("★ Đẹp nhất").
+/// - 1-tap Boomerang video export directly from the burst sequence.
+/// - Keep ONLY the user's selected photos into iPhone Photos; all unselected shots are permanently discarded!
 struct AutoShootReviewSheet: View {
     let shots: [CapturedAutoShot]
     let onConfirmKeep: ([CapturedAutoShot]) -> Void
@@ -17,6 +21,8 @@ struct AutoShootReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedIDs: Set<UUID> = []
     @State private var inspectingShot: CapturedAutoShot? = nil
+    @State private var isExportingBoomerang = false
+    @State private var boomerangStatus: String? = nil
 
     private let columns = [
         GridItem(.flexible(), spacing: 8),
@@ -26,20 +32,21 @@ struct AutoShootReviewSheet: View {
 
     private var keepCount: Int { selectedIDs.count }
     private var deleteCount: Int { max(0, shots.count - selectedIDs.count) }
+    private var bestShotsCount: Int { shots.filter { $0.isBestRecommended }.count }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 CamIDTheme.charcoalBlack.ignoresSafeArea()
 
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     // Summary Banner
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Đã chụp xong \(shots.count) ảnh liên tục")
                                 .font(.headline)
                                 .foregroundStyle(CamIDTheme.pureWhite)
-                            Text("Chạm ảnh để chọn giữ lại · Ảnh không chọn sẽ bị xóa hoàn toàn")
+                            Text("AI đã chấm điểm nét & gợi ý \(bestShotsCount) ảnh đẹp nhất · Ảnh không chọn sẽ bị xóa")
                                 .font(.caption)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -48,46 +55,67 @@ struct AutoShootReviewSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
 
-                    // Select All / Clear Row
-                    HStack(spacing: 10) {
-                        Button("Chọn tất cả (\(shots.count))") {
-                            selectedIDs = Set(shots.map { $0.id })
-                        }
-                        .font(.caption.bold())
-                        .foregroundStyle(CamIDTheme.champagneGold)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(CamIDTheme.surfaceElevated, in: Capsule())
-
-                        Button("Bỏ chọn hết") {
-                            selectedIDs.removeAll()
-                        }
-                        .font(.caption.bold())
-                        .foregroundStyle(CamIDTheme.textSecondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(CamIDTheme.surfaceElevated, in: Capsule())
-
-                        Spacer()
-
-                        Text("Giữ: \(keepCount) · Xóa: \(deleteCount)")
+                    if let status = boomerangStatus {
+                        Text(status)
                             .font(.caption.bold())
-                            .foregroundStyle(CamIDTheme.pureWhite)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(CamIDTheme.surfaceElevated, in: Capsule())
                     }
-                    .padding(.horizontal, 16)
+
+                    // Quick Selection Row
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                selectBestShots()
+                            } label: {
+                                Label("Đẹp nhất (\(bestShotsCount))", systemImage: "star.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(CamIDTheme.deepBlack)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(CamIDTheme.champagneGold, in: Capsule())
+                            }
+
+                            Button("Chọn tất cả (\(shots.count))") {
+                                selectedIDs = Set(shots.map { $0.id })
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(CamIDTheme.surfaceElevated, in: Capsule())
+
+                            Button("Bỏ chọn hết") {
+                                selectedIDs.removeAll()
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(CamIDTheme.textSecondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(CamIDTheme.surfaceElevated, in: Capsule())
+
+                            Text("Giữ: \(keepCount) · Xóa: \(deleteCount)")
+                                .font(.caption.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                                .padding(.leading, 4)
+                        }
+                        .padding(.horizontal, 16)
+                    }
 
                     // Grid of Captured Shots
                     ScrollView(showsIndicators: false) {
                         LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(shots) { shot in
                                 let isSelected = selectedIDs.contains(shot.id)
-                                ZStack(alignment: .topTrailing) {
+                                ZStack {
                                     Image(uiImage: shot.thumbnail)
                                         .resizable()
                                         .scaledToFill()
                                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 138, maxHeight: 138)
                                         .clipped()
-                                        .opacity(isSelected ? 1.0 : 0.48)
+                                        .opacity(isSelected ? 1.0 : 0.45)
                                         .onTapGesture {
                                             toggleSelection(shot.id)
                                         }
@@ -95,27 +123,42 @@ struct AutoShootReviewSheet: View {
                                             inspectingShot = shot
                                         }
 
-                                    // Checkmark badge
-                                    Button {
-                                        toggleSelection(shot.id)
-                                    } label: {
-                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 22))
-                                            .foregroundStyle(isSelected ? CamIDTheme.champagneGold : Color.white.opacity(0.85))
-                                            .shadow(color: .black.opacity(0.6), radius: 4)
-                                            .padding(7)
-                                    }
-
-                                    // Bottom Left Shot Number & Zoom Button
                                     VStack {
+                                        HStack(alignment: .top) {
+                                            if shot.isBestRecommended {
+                                                HStack(spacing: 2) {
+                                                    Image(systemName: "star.fill")
+                                                        .font(.system(size: 8))
+                                                    Text("Đẹp nhất")
+                                                        .font(.system(size: 8.5, weight: .bold))
+                                                }
+                                                .foregroundStyle(CamIDTheme.deepBlack)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(CamIDTheme.champagneGold, in: Capsule())
+                                                .padding(6)
+                                            }
+                                            Spacer()
+                                            Button {
+                                                toggleSelection(shot.id)
+                                            } label: {
+                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 21))
+                                                    .foregroundStyle(isSelected ? CamIDTheme.champagneGold : Color.white.opacity(0.85))
+                                                    .shadow(color: .black.opacity(0.6), radius: 4)
+                                                    .padding(6)
+                                            }
+                                        }
+
                                         Spacer()
-                                        HStack {
-                                            Text("#\(shot.index)")
-                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+
+                                        HStack(spacing: 4) {
+                                            Text("#\(shot.index) · \(shot.qualityScore)đ")
+                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 3)
-                                                .background(Color.black.opacity(0.68), in: Capsule())
+                                                .background(Color.black.opacity(0.72), in: Capsule())
                                             Spacer()
                                             Button {
                                                 inspectingShot = shot
@@ -124,16 +167,20 @@ struct AutoShootReviewSheet: View {
                                                     .font(.system(size: 10, weight: .bold))
                                                     .foregroundStyle(.white)
                                                     .padding(5)
-                                                    .background(Color.black.opacity(0.65), in: Circle())
+                                                    .background(Color.black.opacity(0.68), in: Circle())
                                             }
                                         }
                                         .padding(6)
                                     }
                                 }
+                                .frame(height: 138)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(isSelected ? CamIDTheme.champagneGold : Color.white.opacity(0.14), lineWidth: isSelected ? 2.2 : 0.8)
+                                        .strokeBorder(
+                                            isSelected ? CamIDTheme.champagneGold : Color.white.opacity(0.14),
+                                            lineWidth: isSelected ? 2.2 : 0.8
+                                        )
                                 )
                             }
                         }
@@ -141,8 +188,40 @@ struct AutoShootReviewSheet: View {
                         .padding(.bottom, 12)
                     }
 
-                    // Bottom Action Bar
+                    // Bottom Action Bar (Boomerang + Save Selected)
                     VStack(spacing: 8) {
+                        if shots.count >= 2 {
+                            Button {
+                                exportBoomerang()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isExportingBoomerang {
+                                        ProgressView()
+                                            .tint(CamIDTheme.champagneGold)
+                                            .scaleEffect(0.85)
+                                    } else {
+                                        Image(systemName: "infinity")
+                                            .font(.system(size: 14, weight: .bold))
+                                    }
+                                    Text(
+                                        isExportingBoomerang
+                                        ? "Đang dựng video Boomerang mượt..."
+                                        : (keepCount >= 2 ? "Tạo Video Boomerang từ \(keepCount) ảnh đang chọn" : "Tạo Video Boomerang từ chuỗi \(shots.count) ảnh")
+                                    )
+                                    .font(.caption.bold())
+                                }
+                                .foregroundStyle(CamIDTheme.champagneGold)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(CamIDTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 1)
+                                )
+                            }
+                            .disabled(isExportingBoomerang)
+                        }
+
                         ChampagnePrimaryButton(
                             title: keepCount > 0
                                 ? "Lưu \(keepCount) ảnh đã chọn & Xóa \(deleteCount) ảnh còn lại"
@@ -177,7 +256,7 @@ struct AutoShootReviewSheet: View {
                             ZoomableImageView(image: fullUI)
                         }
                     }
-                    .navigationTitle("Xem ảnh #\(shot.index)")
+                    .navigationTitle("Ảnh #\(shot.index) · \(shot.qualityScore)đ\(shot.isBestRecommended ? " ★" : "")")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
@@ -197,10 +276,16 @@ struct AutoShootReviewSheet: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            // Default: pre-select first shot so user can easily add/toggle
-            if let first = shots.first {
-                selectedIDs = [first.id]
-            }
+            selectBestShots()
+        }
+    }
+
+    private func selectBestShots() {
+        let best = shots.filter { $0.isBestRecommended }.map { $0.id }
+        if !best.isEmpty {
+            selectedIDs = Set(best)
+        } else if let first = shots.first {
+            selectedIDs = [first.id]
         }
     }
 
@@ -209,6 +294,35 @@ struct AutoShootReviewSheet: View {
             selectedIDs.remove(id)
         } else {
             selectedIDs.insert(id)
+        }
+    }
+
+    private func exportBoomerang() {
+        guard !isExportingBoomerang else { return }
+        let sourceShots: [CapturedAutoShot]
+        let chosen = shots.filter { selectedIDs.contains($0.id) }
+        sourceShots = chosen.count >= 2 ? chosen : shots
+        guard sourceShots.count >= 2 else { return }
+
+        isExportingBoomerang = true
+        boomerangStatus = nil
+        let rawDatas = sourceShots.map { $0.imageData }
+
+        Task {
+            let frames: [UIImage] = await Task.detached(priority: .userInitiated) {
+                rawDatas.compactMap { ImageUtilities.downsample(data: $0, maxPixelSize: 1280) }
+            }.value
+
+            let res = await MovieSequenceWriter.exportSequenceToPhotos(frames: frames, fps: 10, boomerang: true)
+            await MainActor.run {
+                isExportingBoomerang = false
+                switch res {
+                case .success:
+                    boomerangStatus = "Đã lưu video Boomerang vào Thư viện Ảnh!"
+                case .failure(let err):
+                    boomerangStatus = "Lỗi Boomerang: \(err.localizedDescription)"
+                }
+            }
         }
     }
 }

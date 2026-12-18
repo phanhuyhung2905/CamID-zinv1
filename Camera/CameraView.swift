@@ -34,277 +34,211 @@ struct CameraView: View {
             VStack(spacing: 0) {
                 topBar
 
-                // Main Viewfinder
-                ZStack {
-                    if camera.authorizationStatus == .authorized {
-                        CameraPreviewRepresentable(session: camera.session) { devPt, viewPt in
-                            camera.focusAndExpose(at: devPt, viewPoint: viewPt, lock: camera.isAEAFlocked)
-                            preferences.triggerHaptic(.light)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                        // Live GPU Processed Overlay (AI Auto-Beautify / Live LUT / Focus Peaking / Zebra)
-                        if camera.needsLiveProcessedOverlay, let liveImg = camera.liveProcessedFrame {
-                            Image(uiImage: liveImg)
-                                .resizable()
-                                .scaledToFill()
-                                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                                .allowsHitTesting(false)
-                        }
-
-                        // Cinema Aspect Ratio Viewfinder Mask (4:3, 1:1, 4:5, 16:9, 2.39:1 Anamorphic)
-                        if let ratio = camera.aspectMask.cropRatio {
-                            cinemaAspectMaskOverlay(targetRatio: ratio)
-                                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                                .allowsHitTesting(false)
-                        }
-
-                        CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                        // Tap-to-focus box
-                        if let pt = camera.focusIndicatorPoint {
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(CamIDTheme.champagneGold, lineWidth: 1.6)
-                                .frame(width: 68, height: 68)
-                                .overlay(alignment: .top) {
-                                    if camera.isAEAFlocked {
-                                        Text("KHÓA AE/AF")
-                                            .font(.system(size: 8.5, weight: .bold))
-                                            .foregroundStyle(CamIDTheme.deepBlack)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(CamIDTheme.champagneGold, in: Capsule())
-                                            .offset(y: -16)
-                                    }
-                                }
-                                .position(pt)
-                                .allowsHitTesting(false)
-                        }
-
-                        // Countdown / Long Exposure / Auto-Shoot Live Banner
-                        if camera.isCountingDown {
-                            ZStack {
-                                Color.black.opacity(0.35)
-                                VStack(spacing: 8) {
-                                    Text("\(camera.remainingCountdown)")
-                                        .font(.system(size: 78, weight: .bold, design: .rounded))
-                                        .foregroundStyle(CamIDTheme.champagneGold)
-                                    Button("Hủy đếm ngược") { camera.cancelCountdown() }
-                                        .font(.caption.bold()).foregroundStyle(.white)
-                                        .padding(.horizontal, 14).padding(.vertical, 7)
-                                        .background(Color.black.opacity(0.65), in: Capsule())
-                                }
+                // Strictly Bounded Viewfinder Container (NEVER expands or jumps layout!)
+                GeometryReader { geo in
+                    let vfSize = geo.size
+                    ZStack {
+                        if camera.authorizationStatus == .authorized {
+                            CameraPreviewRepresentable(session: camera.session) { devPt, viewPt in
+                                camera.focusAndExpose(at: devPt, viewPoint: viewPt, lock: camera.isAEAFlocked)
+                                preferences.triggerHaptic(.light)
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        }
+                            .frame(width: vfSize.width, height: vfSize.height)
 
-                        if camera.isRecordingLongExposure {
-                            ZStack {
-                                Color.black.opacity(0.28)
-                                VStack(spacing: 10) {
-                                    ProgressView(value: camera.longExposureProgress)
-                                        .tint(CamIDTheme.champagneGold)
-                                        .frame(width: 180)
-                                    Text("Đang phơi sáng lâu · Giữ vững tay...")
-                                        .font(.caption.bold()).foregroundStyle(.white)
-                                        .padding(.horizontal, 12).padding(.vertical, 6)
-                                        .background(Color.black.opacity(0.7), in: Capsule())
-                                }
+                            // Strictly constrained crisp 1440px live GPU overlay (cannot deform layout!)
+                            if camera.needsLiveProcessedOverlay, let liveImg = camera.liveProcessedFrame {
+                                Image(uiImage: liveImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: vfSize.width, height: vfSize.height)
+                                    .clipped()
+                                    .allowsHitTesting(false)
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        }
 
-                        // Viewfinder HUD
-                        VStack(spacing: 7) {
-                            liveTelemetryBar
+                            // Cinema Aspect Ratio Mask
+                            if camera.captureMode == .photo, let ratio = camera.aspectMask.cropRatio {
+                                cinemaAspectMaskOverlay(targetRatio: ratio, in: vfSize)
+                                    .allowsHitTesting(false)
+                            }
 
-                            // AI Auto-Beautify Live Detection Badge + Video Recording Timer + Mic Level
-                            HStack(spacing: 8) {
-                                if camera.isRecordingVideo {
-                                    HStack(spacing: 6) {
-                                        Circle().fill(CamIDTheme.dangerRed).frame(width: 8, height: 8)
-                                        Text(camera.formattedVideoDuration)
-                                            .font(.caption.monospaced().bold())
-                                            .foregroundStyle(.white)
+                            // Soft Ring Light for Front Camera Selfie Night Mode
+                            if camera.isFrontCamera && camera.selfieRingLight != .off {
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .strokeBorder(camera.selfieRingLight.color, lineWidth: 26)
+                                    .shadow(color: camera.selfieRingLight.color.opacity(0.85), radius: 18)
+                                    .allowsHitTesting(false)
+                            }
+
+                            CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
+                                .frame(width: vfSize.width, height: vfSize.height)
+
+                            // Tap-to-focus box
+                            if let pt = camera.focusIndicatorPoint {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(CamIDTheme.champagneGold, lineWidth: 1.6)
+                                    .frame(width: 68, height: 68)
+                                    .overlay(alignment: .top) {
+                                        if camera.isAEAFlocked {
+                                            Text("KHÓA AE/AF")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(CamIDTheme.deepBlack)
+                                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                                .background(CamIDTheme.champagneGold, in: Capsule())
+                                                .offset(y: -16)
+                                        }
                                     }
-                                    .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.72), in: Capsule())
-                                }
+                                    .position(pt)
+                                    .allowsHitTesting(false)
+                            }
 
-                                if camera.aiAutoBeautifyEnabled {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "sparkles")
+                            // Countdown & Long Exposure Overlays
+                            if camera.isCountingDown {
+                                ZStack {
+                                    Color.black.opacity(0.35)
+                                    VStack(spacing: 8) {
+                                        Text("\(camera.remainingCountdown)")
+                                            .font(.system(size: 74, weight: .bold, design: .rounded))
                                             .foregroundStyle(CamIDTheme.champagneGold)
-                                        Text(camera.aiDetectedSceneLabel ?? "AI đang nhận diện cảnh...")
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .foregroundStyle(.white)
+                                        Button("Hủy đếm ngược") { camera.cancelCountdown() }
+                                            .font(.caption.bold()).foregroundStyle(.white)
+                                            .padding(.horizontal, 14).padding(.vertical, 7)
+                                            .background(Color.black.opacity(0.65), in: Capsule())
                                     }
-                                    .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.72), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.55), lineWidth: 0.8))
-                                }
-
-                                if camera.isAutoShooting {
-                                    HStack(spacing: 5) {
-                                        Circle().fill(CamIDTheme.champagneGold).frame(width: 7, height: 7)
-                                        Text("Auto Chụp \(camera.autoShootProgressCount)/\(camera.autoShootTargetCount)")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(CamIDTheme.deepBlack)
-                                    }
-                                    .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .background(CamIDTheme.champagneGold, in: Capsule())
-                                }
-
-                                Spacer()
-
-                                if camera.captureMode == .video || camera.clapTriggerEnabled {
-                                    micLevelMeterPill
                                 }
                             }
 
-                            if camera.showLiveHistogram {
-                                HStack {
-                                    RealHistogramView(histogram: camera.liveHistogram)
-                                        .frame(width: 144, height: 60)
-                                        .opacity(0.88)
+                            if camera.isRecordingLongExposure {
+                                ZStack {
+                                    Color.black.opacity(0.28)
+                                    VStack(spacing: 10) {
+                                        ProgressView(value: camera.longExposureProgress)
+                                            .tint(CamIDTheme.champagneGold).frame(width: 180)
+                                        Text("Đang phơi sáng lâu · Giữ vững tay...")
+                                            .font(.caption.bold()).foregroundStyle(.white)
+                                            .padding(.horizontal, 12).padding(.vertical, 6)
+                                            .background(Color.black.opacity(0.7), in: Capsule())
+                                    }
+                                }
+                            }
+
+                            // Fixed Top + Bottom HUD inside Viewfinder
+                            VStack(spacing: 6) {
+                                liveTelemetryBar
+
+                                HStack(spacing: 8) {
+                                    if camera.isRecordingVideo {
+                                        HStack(spacing: 6) {
+                                            Circle().fill(CamIDTheme.dangerRed).frame(width: 8, height: 8)
+                                            Text(camera.formattedVideoDuration)
+                                                .font(.caption.monospaced().bold()).foregroundStyle(.white)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.74), in: Capsule())
+                                    }
+
+                                    if camera.isRecordingTimeLapse {
+                                        HStack(spacing: 6) {
+                                            Circle().fill(CamIDTheme.champagneGold).frame(width: 8, height: 8)
+                                            Text("Time-Lapse: \(camera.timeLapseFrameCount) khung")
+                                                .font(.caption.bold()).foregroundStyle(.white)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.74), in: Capsule())
+                                    }
+
+                                    if camera.aiAutoBeautifyEnabled {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "sparkles").foregroundStyle(CamIDTheme.champagneGold)
+                                            Text(camera.aiDetectedSceneLabel ?? "AI đang phân tích...")
+                                                .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                                        }
+                                        .padding(.horizontal, 9).padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.72), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.55), lineWidth: 0.8))
+                                    }
+
+                                    if camera.isAutoShooting {
+                                        HStack(spacing: 5) {
+                                            Circle().fill(CamIDTheme.deepBlack).frame(width: 7, height: 7)
+                                            Text("Auto \(camera.autoShootProgressCount)/\(camera.autoShootTargetCount)")
+                                                .font(.system(size: 11, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(CamIDTheme.champagneGold, in: Capsule())
+                                    }
+
                                     Spacer()
-                                }
-                            }
 
-                            Spacer()
-
-                            if let feedback = camera.captureFeedback {
-                                Text(feedback)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(CamIDTheme.pureWhite)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.75), in: Capsule())
-                            }
-
-                            // Rotary Zoom Wheel Dial (Works in BOTH Photo & Video!)
-                            ZoomDialView(
-                                currentZoom: camera.currentDisplayZoom,
-                                minZoom: camera.minDisplayZoom,
-                                maxZoom: camera.maxDisplayZoom,
-                                quickStops: camera.quickZoomStops
-                            ) { newZoom in
-                                camera.setDisplayZoom(newZoom)
-                            }
-
-                            // Bottom HUD Mode Pills (AI Tự Đẹp · Auto Chụp · Màu trực tiếp · Chuyên sâu)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 7) {
-                                    Button {
-                                        camera.aiAutoBeautifyEnabled.toggle()
-                                        camera.syncLiveOverlaySettings()
-                                        preferences.triggerHaptic(.medium)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "sparkles")
-                                            Text("AI Tự Đẹp")
-                                        }
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(camera.aiAutoBeautifyEnabled ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(camera.aiAutoBeautifyEnabled ? CamIDTheme.champagneGold : Color.black.opacity(0.68), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.55), lineWidth: 0.9))
-                                    }
-
-                                    if camera.captureMode == .photo {
-                                        Button {
-                                            withAnimation(.spring(response: 0.28)) {
-                                                showAutoShootConfig.toggle()
-                                                if showAutoShootConfig {
-                                                    showLiveFilterStrip = false
-                                                    showProControls = false
-                                                }
-                                            }
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: "square.stack.3d.forward.dottedline")
-                                                Text(camera.autoShootEnabled ? "Auto \(camera.autoShootTargetCount) ảnh" : "Auto Chụp")
-                                            }
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(camera.autoShootEnabled || showAutoShootConfig ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                                            .padding(.horizontal, 10).padding(.vertical, 6)
-                                            .background(camera.autoShootEnabled || showAutoShootConfig ? CamIDTheme.champagneGold : Color.black.opacity(0.65), in: Capsule())
-                                        }
-                                    }
-
-                                    Button {
-                                        withAnimation(.spring(response: 0.28)) {
-                                            showLiveFilterStrip.toggle()
-                                            if showLiveFilterStrip {
-                                                showProControls = false
-                                                showAutoShootConfig = false
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "camera.filters")
-                                            Text(camera.liveFilterPreset?.name ?? "Màu trực tiếp")
-                                        }
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(camera.liveFilterPreset != nil || showLiveFilterStrip ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(camera.liveFilterPreset != nil || showLiveFilterStrip ? CamIDTheme.champagneGold : Color.black.opacity(0.65), in: Capsule())
-                                    }
-
-                                    Button {
-                                        withAnimation(.spring(response: 0.28)) {
-                                            showProControls.toggle()
-                                            if showProControls {
-                                                showLiveFilterStrip = false
-                                                showAutoShootConfig = false
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "dial.medium.fill")
-                                            Text("Chuyên sâu")
-                                        }
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(showProControls ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(showProControls ? CamIDTheme.champagneGold : Color.black.opacity(0.68), in: Capsule())
+                                    if camera.captureMode == .video || camera.clapTriggerEnabled {
+                                        micLevelMeterPill
                                     }
                                 }
+
+                                if camera.showLiveHistogram {
+                                    HStack {
+                                        RealHistogramView(histogram: camera.liveHistogram)
+                                            .frame(width: 140, height: 56).opacity(0.88)
+                                        Spacer()
+                                    }
+                                }
+
+                                Spacer(minLength: 4)
+
+                                if let feedback = camera.captureFeedback {
+                                    Text(feedback)
+                                        .font(.caption.weight(.medium)).foregroundStyle(CamIDTheme.pureWhite)
+                                        .padding(.horizontal, 12).padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.76), in: Capsule())
+                                }
+
+                                // Sleek Non-Overlapping Precision Zoom Dial
+                                ZoomDialView(
+                                    currentZoom: camera.currentDisplayZoom,
+                                    minZoom: camera.minDisplayZoom,
+                                    maxZoom: camera.maxDisplayZoom,
+                                    quickStops: camera.quickZoomStops
+                                ) { newZoom in
+                                    camera.setDisplayZoom(newZoom)
+                                }
+                                .padding(.bottom, 4)
                             }
+                            .padding(11)
+                            .frame(width: vfSize.width, height: vfSize.height)
+                        } else {
+                            permissionFallbackCard
                         }
-                        .padding(11)
-                    } else {
-                        permissionFallbackCard
                     }
+                    .frame(width: vfSize.width, height: vfSize.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .contentShape(Rectangle())
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { val in
+                                if pinchStartZoom == nil { pinchStartZoom = camera.currentDisplayZoom }
+                                if let base = pinchStartZoom { camera.setDisplayZoom(base * val) }
+                            }
+                            .onEnded { _ in pinchStartZoom = nil }
+                    )
                 }
                 .padding(.horizontal, 8)
-                .frame(maxHeight: .infinity)
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { val in
-                            if pinchStartZoom == nil { pinchStartZoom = camera.currentDisplayZoom }
-                            if let base = pinchStartZoom { camera.setDisplayZoom(base * val) }
-                        }
-                        .onEnded { _ in pinchStartZoom = nil }
-                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Dedicated Stable Feature Strip OUTSIDE viewfinder (zero overlap with Zoom Dial!)
+                cameraFeaturePillStrip
 
                 if showAutoShootConfig {
-                    autoShootConfigDrawer.transition(.move(edge: .bottom).combined(with: .opacity))
+                    autoShootConfigDrawer.transition(.opacity)
                 }
                 if showLiveFilterStrip {
-                    liveFilterPickerStrip.transition(.move(edge: .bottom).combined(with: .opacity))
+                    liveFilterPickerStrip.transition(.opacity)
                 }
                 if showProControls {
-                    proControlDrawer.transition(.move(edge: .bottom).combined(with: .opacity))
+                    proControlDrawer.transition(.opacity)
                 }
 
-                // Photo ↔ Video Mode Switcher Strip
                 modeSwitcherStrip
-
                 bottomShutterBar
             }
-            .padding(.bottom, 76)
         }
         .onAppear {
             guides.ruleOfThirds = preferences.defaultShowRuleOfThirds
@@ -318,6 +252,7 @@ struct CameraView: View {
         .onChange(of: camera.showFocusPeaking) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showLiveHistogram) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.clapTriggerEnabled) { _, _ in camera.updateAudioMonitorState() }
+        .onChange(of: camera.selfieRingLight) { _, _ in camera.updateRingLightBrightness() }
         .sheet(isPresented: $showGuidesPopover) { compositionAssistantSheet }
         .sheet(isPresented: $camera.showAutoShootReview) {
             AutoShootReviewSheet(
@@ -326,6 +261,102 @@ struct CameraView: View {
                 onDiscardAll: { camera.discardAllAutoShootShots() }
             )
         }
+    }
+
+    // MARK: - Stable Feature Pill Strip (Below Viewfinder — Never Covers Zoom!)
+
+    private var cameraFeaturePillStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    camera.aiAutoBeautifyEnabled.toggle()
+                    camera.syncLiveOverlaySettings()
+                    preferences.triggerHaptic(.medium)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                        Text("AI Tự Đẹp")
+                    }
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(camera.aiAutoBeautifyEnabled ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(camera.aiAutoBeautifyEnabled ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 0.8))
+                }
+
+                if camera.captureMode == .photo {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showAutoShootConfig.toggle()
+                            if showAutoShootConfig { showLiveFilterStrip = false; showProControls = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.circle.fill")
+                            Text(camera.autoShootEnabled ? "Auto \(camera.autoShootTargetCount) ảnh" : "Auto Chụp")
+                        }
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(camera.autoShootEnabled || showAutoShootConfig ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .background(camera.autoShootEnabled || showAutoShootConfig ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    }
+                }
+
+                if camera.isFrontCamera {
+                    Button {
+                        let all = SelfieRingLightStyle.allCases
+                        if let i = all.firstIndex(of: camera.selfieRingLight) {
+                            camera.selfieRingLight = all[(i + 1) % all.count]
+                        }
+                        preferences.triggerHaptic(.light)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "light.max")
+                            Text(camera.selfieRingLight == .off ? "Đèn Selfie" : camera.selfieRingLight.rawValue)
+                        }
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(camera.selfieRingLight != .off ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .background(camera.selfieRingLight != .off ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    }
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showLiveFilterStrip.toggle()
+                        if showLiveFilterStrip { showProControls = false; showAutoShootConfig = false }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "camera.filters")
+                        Text(camera.liveFilterPreset?.name ?? "Màu trực tiếp")
+                    }
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(camera.liveFilterPreset != nil || showLiveFilterStrip ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(camera.liveFilterPreset != nil || showLiveFilterStrip ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showProControls.toggle()
+                        if showProControls { showLiveFilterStrip = false; showAutoShootConfig = false }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "dial.medium.fill")
+                        Text("Chuyên sâu")
+                    }
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(showProControls ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(showProControls ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+        .background(CamIDTheme.deepBlack)
     }
 
     // MARK: - Top Bar
@@ -348,7 +379,6 @@ struct CameraView: View {
             .disabled(!camera.supportsFlash)
 
             if camera.captureMode == .video {
-                // Video Resolution & FPS Controls
                 Button {
                     camera.videoIs4K.toggle()
                     camera.applyVideoFormatSettings()
@@ -362,10 +392,7 @@ struct CameraView: View {
 
                 Menu {
                     ForEach(CameraVideoFPS.allCases) { fps in
-                        Button(fps.label) {
-                            camera.videoFPS = fps
-                            camera.applyVideoFormatSettings()
-                        }
+                        Button(fps.label) { camera.videoFPS = fps; camera.applyVideoFormatSettings() }
                     }
                 } label: {
                     Text("\(camera.videoFPS.rawValue)fps")
@@ -374,12 +401,35 @@ struct CameraView: View {
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(CamIDTheme.surfaceElevated, in: Capsule())
                 }
-            } else {
-                // Format + Cinema Aspect Ratio Mask
+            } else if camera.captureMode == .timelapse {
                 Menu {
-                    ForEach(camera.supportedFormats) { fmt in
-                        Button(fmt.rawValue) { camera.captureFormat = fmt }
+                    ForEach([1, 2, 5, 10], id: \.self) { sec in
+                        Button("Mỗi \(sec) giây 1 khung") { camera.timeLapseIntervalSeconds = sec }
                     }
+                } label: {
+                    Text("Nhịp \(camera.timeLapseIntervalSeconds)s")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(CamIDTheme.surfaceElevated, in: Capsule())
+                }
+            } else {
+                // HDR 3-Frame Bracketing Toggle
+                if camera.supportsHDRBracketing {
+                    Button {
+                        camera.hdrBracketingEnabled.toggle()
+                        preferences.triggerHaptic(.light)
+                    } label: {
+                        Text("HDR")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(camera.hdrBracketingEnabled ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                            .background(camera.hdrBracketingEnabled ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    }
+                }
+
+                Menu {
+                    ForEach(camera.supportedFormats) { fmt in Button(fmt.rawValue) { camera.captureFormat = fmt } }
                 } label: {
                     Text(camera.captureFormat.rawValue)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
@@ -389,9 +439,7 @@ struct CameraView: View {
                 }
 
                 Menu {
-                    ForEach(CameraAspectMask.allCases) { mask in
-                        Button(mask.rawValue) { camera.aspectMask = mask }
-                    }
+                    ForEach(CameraAspectMask.allCases) { mask in Button(mask.rawValue) { camera.aspectMask = mask } }
                 } label: {
                     Text(camera.aspectMask.rawValue)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
@@ -400,21 +448,17 @@ struct CameraView: View {
                         .background(CamIDTheme.surfaceElevated, in: Capsule())
                 }
 
-                // Long Exposure Quick Pill
                 Button {
                     let opts = [0, 2, 4]
                     if let i = opts.firstIndex(of: camera.longExposureSeconds) {
                         camera.longExposureSeconds = opts[(i + 1) % opts.count]
                     } else { camera.longExposureSeconds = 2 }
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "water.waves")
-                        Text(camera.longExposureSeconds == 0 ? "Phơi" : "\(camera.longExposureSeconds)s")
-                            .font(.system(size: 10.5, weight: .bold))
-                    }
-                    .foregroundStyle(camera.longExposureSeconds > 0 ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .background(camera.longExposureSeconds > 0 ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    Text(camera.longExposureSeconds == 0 ? "Phơi" : "\(camera.longExposureSeconds)s")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(camera.longExposureSeconds > 0 ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .background(camera.longExposureSeconds > 0 ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
                 }
             }
 
@@ -448,107 +492,91 @@ struct CameraView: View {
         .padding(.vertical, 7)
     }
 
-    // MARK: - Auto-Shoot Configuration Drawer
+    // MARK: - Turbo Auto-Shoot Drawer
 
     private var autoShootConfigDrawer: some View {
         VStack(spacing: 10) {
             Toggle(isOn: $camera.autoShootEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Chế độ Auto Chụp Liên Tục")
-                        .font(.caption.bold())
-                        .foregroundStyle(CamIDTheme.pureWhite)
-                    Text("Chụp liên tục số ảnh đã cài → hiện bảng chọn ảnh giữ lại, xóa hết ảnh thừa")
-                        .font(.caption2)
-                        .foregroundStyle(CamIDTheme.textSecondary)
+                    Text("Auto Chụp Siêu Tốc (AI Chấm Điểm Ảnh Đẹp Nhất)")
+                        .font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                    Text("Chụp liên tục cực nhanh → tự chấm điểm chọn ảnh đẹp nhất & xóa sạch ảnh thừa")
+                        .font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
                 }
             }
             .tint(CamIDTheme.champagneGold)
 
             if camera.autoShootEnabled {
                 HStack {
-                    Text("Số ảnh cần chụp:")
-                        .font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                    Text("Số ảnh chụp:").font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
                     Spacer()
-                    Stepper("\(camera.autoShootTargetCount) ảnh", value: $camera.autoShootTargetCount, in: 2...30)
-                        .labelsHidden()
-                    Text("\(camera.autoShootTargetCount) ảnh")
-                        .font(.caption.monospaced().bold())
-                        .foregroundStyle(CamIDTheme.champagneGold)
-                        .frame(width: 54, alignment: .trailing)
+                    Stepper("\(camera.autoShootTargetCount)", value: $camera.autoShootTargetCount, in: 2...30).labelsHidden()
+                    Text("\(camera.autoShootTargetCount) ảnh").font(.caption.monospaced().bold()).foregroundStyle(CamIDTheme.champagneGold).frame(width: 52, alignment: .trailing)
                 }
 
                 HStack(spacing: 6) {
-                    ForEach([3, 5, 8, 10, 15, 20], id: \.self) { cnt in
+                    ForEach([5, 8, 10, 15, 20, 30], id: \.self) { cnt in
                         Button("\(cnt)") { camera.autoShootTargetCount = cnt }
                             .font(.caption.bold())
                             .foregroundStyle(camera.autoShootTargetCount == cnt ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                             .background(camera.autoShootTargetCount == cnt ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
                     }
                 }
 
                 HStack {
-                    Text("Nhịp chụp:")
-                        .font(.caption).foregroundStyle(CamIDTheme.textSecondary)
+                    Text("Tốc độ chụp:").font(.caption).foregroundStyle(CamIDTheme.textSecondary)
                     Spacer()
-                    Picker("Nhịp chụp", selection: $camera.autoShootInterval) {
-                        Text("Siêu nhanh").tag(0.30)
-                        Text("Nhanh").tag(0.45)
-                        Text("Vừa (1s)").tag(1.0)
+                    Picker("Tốc độ", selection: $camera.autoShootInterval) {
+                        Text("Siêu tốc").tag(0.14)
+                        Text("Nhanh").tag(0.28)
+                        Text("Vừa").tag(0.55)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    .pickerStyle(.segmented).frame(width: 215)
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .background(CamIDTheme.charcoalBlack)
         .overlay(Rectangle().frame(height: 0.8).foregroundStyle(Color.white.opacity(0.08)), alignment: .top)
     }
 
-    // MARK: - Mode Switcher (Ảnh ↔ Video)
+    // MARK: - Mode Switcher (Ảnh ↔ Video ↔ Time-Lapse)
 
     private var modeSwitcherStrip: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 20) {
             ForEach(CameraCaptureMode.allCases) { mode in
                 Button {
                     camera.switchCaptureMode(to: mode)
                     preferences.triggerHaptic(.light)
                 } label: {
                     Text(mode.rawValue.uppercased())
-                        .font(.system(size: 11.5, weight: camera.captureMode == mode ? .bold : .medium))
-                        .tracking(1.0)
+                        .font(.system(size: 11, weight: camera.captureMode == mode ? .bold : .medium))
+                        .tracking(0.8)
                         .foregroundStyle(camera.captureMode == mode ? CamIDTheme.champagneGold : CamIDTheme.textSecondary)
                 }
             }
         }
-        .padding(.top, 8)
+        .padding(.top, 4)
         .frame(maxWidth: .infinity)
         .background(CamIDTheme.deepBlack)
     }
 
-    // MARK: - Viewfinder Cinema Aspect Mask & Mic Meter
-
-    private func cinemaAspectMaskOverlay(targetRatio: CGFloat) -> some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            let frameH = min(h, w / targetRatio)
-            let barH = max(0, (h - frameH) / 2)
-            VStack(spacing: 0) {
-                Color.black.opacity(0.68).frame(height: barH)
-                Rectangle().stroke(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 0.8)
-                Color.black.opacity(0.68).frame(height: barH)
-            }
+    private func cinemaAspectMaskOverlay(targetRatio: CGFloat, in size: CGSize) -> some View {
+        let frameH = min(size.height, size.width / targetRatio)
+        let barH = max(0, (size.height - frameH) / 2)
+        return VStack(spacing: 0) {
+            Color.black.opacity(0.68).frame(height: barH)
+            Rectangle().stroke(CamIDTheme.champagneGold.opacity(0.45), lineWidth: 0.8)
+            Color.black.opacity(0.68).frame(height: barH)
         }
+        .frame(width: size.width, height: size.height)
     }
 
     private var micLevelMeterPill: some View {
         HStack(spacing: 4) {
             Image(systemName: camera.clapTriggerEnabled ? "hands.clap.fill" : "mic.fill")
-                .font(.system(size: 10))
-                .foregroundStyle(CamIDTheme.champagneGold)
+                .font(.system(size: 10)).foregroundStyle(CamIDTheme.champagneGold)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.2))
@@ -556,13 +584,11 @@ struct CameraView: View {
                         .frame(width: max(3, g.size.width * CGFloat(camera.liveMicLevel)))
                 }
             }
-            .frame(width: 44, height: 6)
+            .frame(width: 42, height: 6)
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(Color.black.opacity(0.68), in: Capsule())
     }
-
-    // MARK: - Telemetry, Live LUT, Pro Drawer & Shutter Bar
 
     private var liveTelemetryBar: some View {
         HStack(spacing: 7) {
@@ -611,7 +637,7 @@ struct CameraView: View {
                         Text("Nguyên bản")
                             .font(.caption.bold())
                             .foregroundStyle(camera.liveFilterPreset == nil ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(camera.liveFilterPreset == nil ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
                     }
                     ForEach(liveCameraPresets) { preset in
@@ -622,7 +648,7 @@ struct CameraView: View {
                                 Text(preset.name).font(.caption.bold())
                             }
                             .foregroundStyle(selected ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(selected ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
                         }
                     }
@@ -630,12 +656,12 @@ struct CameraView: View {
                 .padding(.horizontal, 14)
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(CamIDTheme.charcoalBlack)
     }
 
     private var proControlDrawer: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 9) {
             HStack(spacing: 6) {
                 ForEach(ProControlTab.allCases, id: \.self) { tab in
                     Button { activeProTab = tab } label: {
@@ -651,7 +677,7 @@ struct CameraView: View {
 
             switch activeProTab {
             case .exposure:
-                VStack(spacing: 8) {
+                VStack(spacing: 7) {
                     HStack {
                         Text("Bù sáng EV").font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
                         Spacer()
@@ -679,7 +705,7 @@ struct CameraView: View {
                 }
             case .focus:
                 if camera.supportsManualFocus {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 7) {
                         HStack {
                             Text("Lấy nét thủ công").font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
                             Spacer()
@@ -695,7 +721,7 @@ struct CameraView: View {
                 }
             case .whiteBalance:
                 if camera.supportsManualWhiteBalance {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 7) {
                         HStack {
                             Text("Nhiệt độ màu (Kelvin)").font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite)
                             Spacer()
@@ -714,19 +740,17 @@ struct CameraView: View {
                     Text("Camera hiện tại không hỗ trợ cân bằng trắng thủ công.").font(.caption).foregroundStyle(CamIDTheme.textSecondary)
                 }
             case .assist:
-                VStack(spacing: 7) {
+                VStack(spacing: 6) {
                     Toggle("Biểu đồ ánh sáng trực tiếp (Histogram)", isOn: $camera.showLiveHistogram)
                     Toggle("Cảnh báo vùng cháy sáng (Zebra)", isOn: $camera.showZebraStripes)
                     Toggle("Viền nổi vùng nét (Focus Peaking)", isOn: $camera.showFocusPeaking)
                     Toggle("Chống rung thông minh (Gyro Anti-Shake)", isOn: $camera.antiShakeEnabled)
                     Toggle("Chụp bằng tiếng vỗ tay (Audio Trigger)", isOn: $camera.clapTriggerEnabled)
                 }
-                .font(.caption.bold())
-                .foregroundStyle(CamIDTheme.pureWhite)
-                .tint(CamIDTheme.champagneGold)
+                .font(.caption.bold()).foregroundStyle(CamIDTheme.pureWhite).tint(CamIDTheme.champagneGold)
             }
         }
-        .padding(14)
+        .padding(12)
         .background(CamIDTheme.charcoalBlack)
         .overlay(Rectangle().frame(height: 0.8).foregroundStyle(Color.white.opacity(0.08)), alignment: .top)
     }
@@ -739,10 +763,10 @@ struct CameraView: View {
                 ZStack {
                     if let thumb = camera.lastCapturedImage ?? photoLibrary.lastCapturedThumbnail {
                         Image(uiImage: thumb).resizable().scaledToFill()
-                            .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .frame(width: 46, height: 46).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     } else {
                         RoundedRectangle(cornerRadius: 12, style: .continuous).fill(CamIDTheme.surfaceElevated)
-                            .frame(width: 48, height: 48).overlay(Image(systemName: "photo").foregroundStyle(CamIDTheme.textSecondary))
+                            .frame(width: 46, height: 46).overlay(Image(systemName: "photo").foregroundStyle(CamIDTheme.textSecondary))
                     }
                 }
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(CamIDTheme.champagneGold.opacity(0.5), lineWidth: 1))
@@ -755,17 +779,18 @@ struct CameraView: View {
                 camera.triggerShutter()
             } label: {
                 ZStack {
-                    Circle().strokeBorder(CamIDTheme.champagneGold, lineWidth: 3.5).frame(width: 72, height: 72)
+                    Circle().strokeBorder(CamIDTheme.champagneGold, lineWidth: 3.5).frame(width: 68, height: 68)
 
-                    if camera.captureMode == .video {
-                        RoundedRectangle(cornerRadius: camera.isRecordingVideo ? 8 : 30)
+                    if camera.captureMode == .video || camera.captureMode == .timelapse {
+                        let recording = camera.isRecordingVideo || camera.isRecordingTimeLapse
+                        RoundedRectangle(cornerRadius: recording ? 8 : 28)
                             .fill(CamIDTheme.dangerRed)
-                            .frame(width: camera.isRecordingVideo ? 30 : 58, height: camera.isRecordingVideo ? 30 : 58)
-                            .animation(.spring(response: 0.25), value: camera.isRecordingVideo)
+                            .frame(width: recording ? 28 : 54, height: recording ? 28 : 54)
+                            .animation(.spring(response: 0.25), value: recording)
                     } else {
                         Circle()
                             .fill((camera.isCountingDown || camera.isRecordingLongExposure || camera.isAutoShooting) ? CamIDTheme.dangerRed : CamIDTheme.pureWhite)
-                            .frame(width: camera.isCapturing ? 50 : 60, height: camera.isCapturing ? 50 : 60)
+                            .frame(width: camera.isCapturing ? 48 : 56, height: camera.isCapturing ? 48 : 56)
                             .animation(.spring(response: 0.2), value: camera.isCapturing)
                     }
                 }
@@ -778,16 +803,16 @@ struct CameraView: View {
                 camera.flipCamera()
             } label: {
                 Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(CamIDTheme.pureWhite)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 46, height: 46)
                     .background(CamIDTheme.surfaceElevated, in: Circle())
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
             }
-            .disabled(camera.isRecordingVideo)
+            .disabled(camera.isRecordingVideo || camera.isRecordingTimeLapse)
         }
         .padding(.horizontal, 28)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(CamIDTheme.deepBlack)
     }
 
@@ -833,6 +858,6 @@ struct CameraView: View {
             .frame(maxWidth: 240)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(CamIDTheme.charcoalBlack, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(CamIDTheme.charcoalBlack)
     }
 }
