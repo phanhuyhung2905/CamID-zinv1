@@ -51,7 +51,7 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var isSessionRunning: Bool = false
     @Published private(set) var hardwareNotice: String? = nil
 
-    // Hardware Lenses & Capabilities (Real — never faked)
+    // Hardware Lenses, Seamless Multi-Lens Zoom & Capabilities (Real — never faked)
     @Published private(set) var availableBackLenses: [CameraLensOption] = []
     @Published private(set) var activeLensID: String = ""
     @Published private(set) var isFrontCamera: Bool = false
@@ -60,6 +60,13 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var supportsManualExposure: Bool = false
     @Published private(set) var supportsManualWhiteBalance: Bool = false
     @Published private(set) var supportedFormats: [CameraCaptureFormat] = [.jpeg]
+
+    // Seamless Rotary Zoom State
+    @Published private(set) var currentDisplayZoom: CGFloat = 1.0
+    @Published private(set) var minDisplayZoom: CGFloat = 1.0
+    @Published private(set) var maxDisplayZoom: CGFloat = 5.0
+    @Published private(set) var quickZoomStops: [CGFloat] = [1.0, 2.0]
+    private var wideHardwareZoomFactor: CGFloat = 1.0 // 2.0 on ultra-wide virtual devices, 1.0 on single wide
 
     // Hardware Ranges
     @Published private(set) var minISO: Float = 50
@@ -73,6 +80,17 @@ final class CameraService: NSObject, ObservableObject {
     @Published private(set) var liveISO: Float = 0
     @Published private(set) var liveShutterSeconds: Double = 0
     @Published private(set) var liveEV: Float = 0
+
+    // Live Pro Overlays (Live LUT Filter, Live Histogram, Focus Peaking, Zebra, Long Exposure)
+    @Published var liveFilterPreset: ColorPreset? = nil
+    @Published var showLiveHistogram: Bool = false
+    @Published var showFocusPeaking: Bool = false
+    @Published var showZebraStripes: Bool = false
+    @Published var longExposureSeconds: Int = 0 // 0 = Tắt, 2 = 2 giây, 4 = 4 giây
+    @Published private(set) var isRecordingLongExposure: Bool = false
+    @Published private(set) var longExposureProgress: Double = 0.0
+    @Published private(set) var liveProcessedFrame: UIImage? = nil
+    @Published private(set) var liveHistogram: RGBHistogramData = .empty
 
     // User Manual Controls
     @Published var isManualExposureEnabled: Bool = false
@@ -92,8 +110,8 @@ final class CameraService: NSObject, ObservableObject {
 
     @Published var flashOption: CameraFlashOption = .auto
     @Published var captureFormat: CameraCaptureFormat = .heif
-    @Published var countdownSeconds: Int = 0       // 0, 3, 5, 10s
-    @Published var scheduledDelayMinutes: Int = 0  // Hẹn giờ chụp nâng cao (0 = tắt)
+    @Published var countdownSeconds: Int = 0
+    @Published var scheduledDelayMinutes: Int = 0
     @Published var isBurstModeEnabled: Bool = false
 
     // Capture Status
@@ -107,8 +125,11 @@ final class CameraService: NSObject, ObservableObject {
     // Horizon Level (CoreMotion)
     @Published private(set) var horizonRollRadians: Double = 0.0
 
+    // Private queues & capture plumbing
     private let sessionQueue = DispatchQueue(label: "com.camid.camera.session")
+    private let videoOutputQueue = DispatchQueue(label: "com.camid.camera.videooutput", qos: .userInitiated)
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoDataOutput = AVCaptureVideoDataOutput()
     private var currentInput: AVCaptureDeviceInput?
     private var currentDevice: AVCaptureDevice?
     private var telemetryTimer: Timer?
@@ -117,8 +138,39 @@ final class CameraService: NSObject, ObservableObject {
     private let motionManager = CMMotionManager()
     private weak var photoLibrary: PhotoLibraryService?
 
+    // Thread-safe bridge state for video frame callback
+    private let frameStateLock = NSLock()
+    private var isProcessingFrame: Bool = false
+    private var frameCounter: Int = 0
+    private var activeLivePresetFormula: ColorFormula? = nil
+    private var activeShowZebra: Bool = false
+    private var activeShowPeaking: Bool = false
+    private var activeShowHistogram: Bool = false
+    private var activeIsFront: Bool = false
+    private var capturingLongExp: Bool = false
+    private var longExpTargetFrames: Int = 0
+    private var longExpBuffers: [CVPixelBuffer] = []
+
+    var needsLiveProcessedOverlay: Bool {
+        liveFilterPreset != nil || showZebraStripes || showFocusPeaking
+    }
+
     func bind(photoLibrary: PhotoLibraryService) {
         self.photoLibrary = photoLibrary
+    }
+
+    func syncLiveOverlaySettings() {
+        frameStateLock.lock()
+        activeLivePresetFormula = liveFilterPreset?.formula
+        activeShowZebra = showZebraStripes
+        activeShowPeaking = showFocusPeaking
+        activeShowHistogram = showLiveHistogram
+        activeIsFront = isFrontCamera
+        frameStateLock.unlock()
+
+        if !needsLiveProcessedOverlay {
+            liveProcessedFrame = nil
+        }
     }
 
     // MARK: - Lifecycle & Permissions
@@ -169,12 +221,27 @@ final class CameraService: NSObject, ObservableObject {
         motionManager.deviceMotionUpdateInterval = 0.08
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let gravity = motion?.gravity else { return }
-            let angle = atan2(gravity.x, -gravity.y)
-            self?.horizonRollRadians = angle
+            self?.horizonRollRadians = atan2(gravity.x, -gravity.y)
         }
     }
 
-    // MARK: - Hardware Discovery & Session Configuration
+    // MARK: - Hardware Discovery & Seamless Virtual Multi-Camera Configuration
+
+    private func bestBackCameraDevice() -> AVCaptureDevice? {
+        // Prefer Apple multi-lens virtual device so rotary Zoom Dial smoothly glides across 0.5x -> 1x -> 2x -> 3x/5x!
+        let preferred: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera,
+            .builtInDualWideCamera,
+            .builtInDualCamera,
+            .builtInWideAngleCamera
+        ]
+        for type in preferred {
+            if let dev = AVCaptureDevice.default(type, for: .video, position: .back) {
+                return dev
+            }
+        }
+        return AVCaptureDevice.default(for: .video)
+    }
 
     private func discoverBackLenses() -> [CameraLensOption] {
         let types: [(AVCaptureDevice.DeviceType, String)] = [
@@ -192,57 +259,65 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func configureAndStartSession() {
-        let lenses = discoverBackLenses()
-        availableBackLenses = lenses
-
-        let targetType: AVCaptureDevice.DeviceType = lenses.first(where: { $0.deviceType == .builtInWideAngleCamera })?.deviceType
-            ?? lenses.first?.deviceType
-            ?? .builtInWideAngleCamera
-
-        configureDevice(position: .back, deviceType: targetType)
+        availableBackLenses = discoverBackLenses()
+        if let multi = bestBackCameraDevice() {
+            configureDevice(device: multi, position: .back)
+        }
     }
 
-    private func configureDevice(position: AVCaptureDevice.Position, deviceType: AVCaptureDevice.DeviceType) {
+    private func configureDevice(device: AVCaptureDevice, position: AVCaptureDevice.Position) {
         let capSession = session
-        let output = photoOutput
+        let pOutput = photoOutput
+        let vOutput = videoDataOutput
 
         sessionQueue.async { [weak self] in
+            guard let self else { return }
             capSession.beginConfiguration()
             capSession.sessionPreset = .photo
 
-            if let existing = self?.currentInput {
+            if let existing = self.currentInput {
                 capSession.removeInput(existing)
-            }
-
-            let device = AVCaptureDevice.default(deviceType, for: .video, position: position)
-                ?? AVCaptureDevice.default(for: .video)
-
-            guard let device else {
-                capSession.commitConfiguration()
-                Task { @MainActor in
-                    self?.hardwareNotice = "Thiết bị này không tìm thấy cảm biến máy ảnh khả dụng."
-                }
-                return
             }
 
             do {
                 let input = try AVCaptureDeviceInput(device: device)
                 if capSession.canAddInput(input) {
                     capSession.addInput(input)
-                    self?.currentInput = input
-                    self?.currentDevice = device
+                    self.currentInput = input
+                    self.currentDevice = device
                 }
-                if !capSession.outputs.contains(output) && capSession.canAddOutput(output) {
-                    capSession.addOutput(output)
-                    output.maxPhotoQualityPrioritization = .quality
+                if !capSession.outputs.contains(pOutput) && capSession.canAddOutput(pOutput) {
+                    capSession.addOutput(pOutput)
+                    pOutput.maxPhotoQualityPrioritization = .quality
+                }
+                if !capSession.outputs.contains(vOutput) {
+                    vOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                    vOutput.alwaysDiscardsLateVideoFrames = true
+                    vOutput.setSampleBufferDelegate(self, queue: self.videoOutputQueue)
+                    if capSession.canAddOutput(vOutput) {
+                        capSession.addOutput(vOutput)
+                    }
                 }
             } catch {
                 capSession.commitConfiguration()
                 Task { @MainActor in
-                    self?.hardwareNotice = "Không thể khởi tạo máy ảnh: \(error.localizedDescription)"
+                    self.hardwareNotice = "Không thể khởi tạo máy ảnh: \(error.localizedDescription)"
                 }
                 return
             }
+
+            // Compute seamless multi-lens zoom mapping (0.5x UltraWide if constituent includes it)
+            let hasUltraWide = device.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let wideFactor: CGFloat = (hasUltraWide && !device.virtualDeviceSwitchOverVideoZoomFactors.isEmpty)
+                ? CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors[0].doubleValue)
+                : 1.0
+
+            // Start cleanly at 1.0x Wide lens
+            do {
+                try device.lockForConfiguration()
+                device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, min(device.maxAvailableVideoZoomFactor, wideFactor))
+                device.unlockForConfiguration()
+            } catch {}
 
             capSession.commitConfiguration()
 
@@ -250,7 +325,6 @@ final class CameraService: NSObject, ObservableObject {
                 capSession.startRunning()
             }
 
-            // Read real hardware capabilities
             let format = device.activeFormat
             let hasFlash = device.hasFlash
             let manualFocusOK = device.isLockingFocusWithCustomLensPositionSupported
@@ -265,16 +339,23 @@ final class CameraService: NSObject, ObservableObject {
             let uniqueID = device.uniqueID
             let isFront = (position == .front)
 
+            let minDisp = max(0.5, device.minAvailableVideoZoomFactor / wideFactor)
+            let maxDisp = min(12.0, device.maxAvailableVideoZoomFactor / wideFactor)
+
+            var stops: [CGFloat] = []
+            if minDisp <= 0.55 { stops.append(0.5) }
+            stops.append(1.0)
+            if maxDisp >= 2.0 { stops.append(2.0) }
+            if maxDisp >= 3.0 && device.constituentDevices.contains(where: { $0.deviceType == .builtInTelephotoCamera }) {
+                stops.append(3.0)
+            } else if maxDisp >= 5.0 {
+                stops.append(5.0)
+            }
+
             var formats: [CameraCaptureFormat] = []
-            if output.availablePhotoCodecTypes.contains(.hevc) {
-                formats.append(.heif)
-            }
-            if output.availablePhotoCodecTypes.contains(.jpeg) {
-                formats.append(.jpeg)
-            }
-            if !output.availableRawPhotoPixelFormatTypes.isEmpty {
-                formats.append(.raw)
-            }
+            if pOutput.availablePhotoCodecTypes.contains(.hevc) { formats.append(.heif) }
+            if pOutput.availablePhotoCodecTypes.contains(.jpeg) { formats.append(.jpeg) }
+            if !pOutput.availableRawPhotoPixelFormatTypes.isEmpty { formats.append(.raw) }
             if formats.isEmpty { formats = [.jpeg] }
 
             Task { @MainActor [weak self] in
@@ -283,6 +364,11 @@ final class CameraService: NSObject, ObservableObject {
                 self.hardwareNotice = nil
                 self.activeLensID = uniqueID
                 self.isFrontCamera = isFront
+                self.wideHardwareZoomFactor = wideFactor
+                self.minDisplayZoom = minDisp
+                self.maxDisplayZoom = max(minDisp + 0.5, maxDisp)
+                self.currentDisplayZoom = 1.0
+                self.quickZoomStops = stops
                 self.supportsFlash = hasFlash
                 self.supportsManualFocus = manualFocusOK
                 self.supportsManualExposure = manualExpOK
@@ -302,12 +388,32 @@ final class CameraService: NSObject, ObservableObject {
                 self.isManualWhiteBalanceEnabled = false
                 self.isAEAFlocked = false
                 self.evBias = 0
+                self.syncLiveOverlaySettings()
                 self.startTelemetryPolling()
             }
         }
     }
 
-    // MARK: - Live Real Hardware Telemetry
+    // MARK: - Smooth Hardware Rotary Zoom
+
+    func setDisplayZoom(_ displayFactor: CGFloat) {
+        let clampedDisplay = max(minDisplayZoom, min(maxDisplayZoom, displayFactor))
+        currentDisplayZoom = clampedDisplay
+        guard let device = currentDevice else { return }
+        let hwFactor = max(
+            device.minAvailableVideoZoomFactor,
+            min(device.maxAvailableVideoZoomFactor, clampedDisplay * wideHardwareZoomFactor)
+        )
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                device.videoZoomFactor = hwFactor
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    // MARK: - Live Telemetry
 
     private func startTelemetryPolling() {
         telemetryTimer?.invalidate()
@@ -334,23 +440,22 @@ final class CameraService: NSObject, ObservableObject {
 
     func formatShutter(_ sec: Double) -> String {
         guard sec > 0.00001 else { return "--" }
-        if sec >= 0.5 {
-            return String(format: "%.1fs", sec)
-        }
-        let denom = max(1, Int((1.0 / sec).rounded()))
-        return "1/\(denom)s"
+        if sec >= 0.5 { return String(format: "%.1fs", sec) }
+        return "1/\(max(1, Int((1.0 / sec).rounded())))s"
     }
 
-    // MARK: - Switching Camera & Lenses
+    // MARK: - Switching Camera
 
     func flipCamera() {
-        let newPos: AVCaptureDevice.Position = isFrontCamera ? .back : .front
-        configureDevice(position: newPos, deviceType: .builtInWideAngleCamera)
-    }
-
-    func selectLens(_ option: CameraLensOption) {
-        guard option.id != activeLensID else { return }
-        configureDevice(position: option.position, deviceType: option.deviceType)
+        if isFrontCamera {
+            if let back = bestBackCameraDevice() {
+                configureDevice(device: back, position: .back)
+            }
+        } else {
+            if let front = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) {
+                configureDevice(device: front, position: .front)
+            }
+        }
     }
 
     // MARK: - Manual Hardware Controls
@@ -475,7 +580,6 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    /// Tap-to-focus & optional AE/AF Lock at normalized device point (0...1, 0...1)
     func focusAndExpose(at devicePoint: CGPoint, viewPoint: CGPoint, lock: Bool) {
         guard let device = currentDevice else { return }
         focusIndicatorPoint = viewPoint
@@ -486,19 +590,13 @@ final class CameraService: NSObject, ObservableObject {
                 try device.lockForConfiguration()
                 if device.isFocusPointOfInterestSupported {
                     device.focusPointOfInterest = devicePoint
-                    if lock && device.isFocusModeSupported(.locked) {
-                        device.focusMode = .locked
-                    } else if device.isFocusModeSupported(.autoFocus) {
-                        device.focusMode = .autoFocus
-                    }
+                    if lock && device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+                    else if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
                 }
                 if device.isExposurePointOfInterestSupported {
                     device.exposurePointOfInterest = devicePoint
-                    if lock && device.isExposureModeSupported(.locked) {
-                        device.exposureMode = .locked
-                    } else if device.isExposureModeSupported(.autoExpose) {
-                        device.exposureMode = .autoExpose
-                    }
+                    if lock && device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+                    else if device.isExposureModeSupported(.autoExpose) { device.exposureMode = .autoExpose }
                 }
                 device.unlockForConfiguration()
             } catch {}
@@ -532,18 +630,88 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Capture Photo (Immediate / Countdown / Scheduled / Burst)
+    // MARK: - Shutter Trigger (Standard / Countdown / Scheduled / Burst / Long Exposure)
 
     func triggerShutter() {
         if isCountingDown {
             cancelCountdown()
             return
         }
+        if isRecordingLongExposure { return }
+
         let totalWait = countdownSeconds + (scheduledDelayMinutes * 60)
         if totalWait > 0 {
             startCountdown(seconds: totalWait)
         } else {
+            beginActualCapture()
+        }
+    }
+
+    private func beginActualCapture() {
+        if longExposureSeconds > 0 {
+            startHandheldLongExposure(seconds: longExposureSeconds)
+        } else {
             executeCapture(burstCount: isBurstModeEnabled ? 5 : 1)
+        }
+    }
+
+    private func startHandheldLongExposure(seconds: Int) {
+        guard isSessionRunning else { return }
+        isRecordingLongExposure = true
+        longExposureProgress = 0.0
+        captureFeedback = "Giữ vững tay · Đang phơi sáng lâu \(seconds)s..."
+
+        let targetFrames = max(8, seconds * 6)
+        frameStateLock.lock()
+        longExpBuffers = []
+        longExpTargetFrames = targetFrames
+        capturingLongExp = true
+        frameStateLock.unlock()
+    }
+
+    private func finishLongExposure(buffers: [CVPixelBuffer]) {
+        let front = isFrontCamera
+        let presetFormula = liveFilterPreset?.formula
+        let library = photoLibrary
+
+        Task.detached(priority: .userInitiated) {
+            guard var merged = ImageProcessingEngine.shared.synthesizeLongExposure(from: buffers, isFrontCamera: front) else {
+                await MainActor.run { [weak self] in
+                    self?.isRecordingLongExposure = false
+                    self?.captureFeedback = "Không thể ghép ảnh phơi sáng lâu."
+                }
+                return
+            }
+
+            if let formula = presetFormula, !formula.isIdentity {
+                merged = ImageProcessingEngine.shared.render(
+                    sourceImage: merged,
+                    formula: formula,
+                    transform: .identity,
+                    applyTransform: false
+                )
+            }
+
+            let jpgData = merged.jpegData(compressionQuality: 0.94)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isRecordingLongExposure = false
+                self.longExposureProgress = 1.0
+                self.lastCapturedImage = merged
+                self.lastCapturedData = jpgData
+            }
+
+            if let jpgData, let library {
+                let res = await library.saveNewPhotoData(jpgData)
+                await MainActor.run { [weak self] in
+                    switch res {
+                    case .success:
+                        self?.captureFeedback = "Đã lưu ảnh Phơi sáng lâu (\(buffers.count) khung hình) vào Thư viện!"
+                    case .failure(let err):
+                        self?.captureFeedback = err.localizedDescription
+                    }
+                }
+            }
         }
     }
 
@@ -553,15 +721,12 @@ final class CameraService: NSObject, ObservableObject {
         remainingCountdown = seconds
         countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
-                guard let self else {
-                    timer.invalidate()
-                    return
-                }
+                guard let self else { timer.invalidate(); return }
                 self.remainingCountdown -= 1
                 if self.remainingCountdown <= 0 {
                     timer.invalidate()
                     self.isCountingDown = false
-                    self.executeCapture(burstCount: self.isBurstModeEnabled ? 5 : 1)
+                    self.beginActualCapture()
                 }
             }
         }
@@ -596,7 +761,6 @@ final class CameraService: NSObject, ObservableObject {
             } else {
                 settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             }
-
             if output.supportedFlashModes.contains(flashChoice) {
                 settings.flashMode = flashChoice
             }
@@ -606,7 +770,98 @@ final class CameraService: NSObject, ObservableObject {
     }
 }
 
-// MARK: - AVCapturePhotoCaptureDelegate
+// MARK: - Live Video Data Output (Live LUT, Zebra, Focus Peaking, Histogram, Long Exposure)
+
+extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
+    nonisolated func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        frameStateLock.lock()
+        let isLongExp = capturingLongExp
+        let livePreset = activeLivePresetFormula
+        let zebra = activeShowZebra
+        let peaking = activeShowPeaking
+        let showHist = activeShowHistogram
+        let front = activeIsFront
+        frameCounter += 1
+        let fc = frameCounter
+
+        if isLongExp {
+            if fc % 3 == 0 {
+                longExpBuffers.append(pixelBuffer)
+                let currentCount = longExpBuffers.count
+                let target = longExpTargetFrames
+                if currentCount >= target {
+                    let collected = longExpBuffers
+                    longExpBuffers = []
+                    capturingLongExp = false
+                    frameStateLock.unlock()
+                    Task { @MainActor [weak self] in
+                        self?.finishLongExposure(buffers: collected)
+                    }
+                    return
+                } else {
+                    let progress = Double(currentCount) / Double(max(1, target))
+                    frameStateLock.unlock()
+                    Task { @MainActor [weak self] in
+                        self?.longExposureProgress = progress
+                    }
+                    return
+                }
+            } else {
+                frameStateLock.unlock()
+                return
+            }
+        }
+
+        let needFrameRender = (livePreset != nil || zebra || peaking)
+        if !needFrameRender && !showHist {
+            frameStateLock.unlock()
+            return
+        }
+        if isProcessingFrame {
+            frameStateLock.unlock()
+            return
+        }
+        // Throttle histogram-only mode to every 6th frame to save battery
+        if !needFrameRender && showHist && (fc % 6 != 0) {
+            frameStateLock.unlock()
+            return
+        }
+        isProcessingFrame = true
+        frameStateLock.unlock()
+
+        let shouldComputeHist = showHist && (fc % 5 == 0)
+        let result = ImageProcessingEngine.shared.processLiveCameraFrame(
+            pixelBuffer: pixelBuffer,
+            isFrontCamera: front,
+            livePreset: livePreset,
+            showZebra: zebra,
+            showFocusPeaking: peaking,
+            computeHistogram: shouldComputeHist
+        )
+
+        frameStateLock.lock()
+        isProcessingFrame = false
+        frameStateLock.unlock()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if needFrameRender, let img = result.image {
+                self.liveProcessedFrame = img
+            }
+            if let h = result.histogram {
+                self.liveHistogram = h
+            }
+        }
+    }
+}
+
+// MARK: - Photo Capture Delegate
 
 extension CameraService: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(
@@ -614,7 +869,7 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
     ) {
-        let data = photo.fileDataRepresentation()
+        let rawData = photo.fileDataRepresentation()
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let error {
@@ -623,18 +878,42 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                 return
             }
 
-            if let data {
-                self.lastCapturedData = data
-                if let img = ImageUtilities.downsample(data: data, maxPixelSize: 1200) {
+            if let rawData {
+                var finalDataToSave = rawData
+                let activePreset = self.liveFilterPreset
+
+                // If user enabled a Live Preset Filter on viewfinder, bake it cleanly into the saved image!
+                if let preset = activePreset {
+                    let gradedData: Data? = await Task.detached(priority: .userInitiated) {
+                        guard let fullUI = UIImage(data: rawData) else { return nil }
+                        let rendered = ImageProcessingEngine.shared.render(
+                            sourceImage: fullUI,
+                            formula: preset.formula,
+                            transform: .identity,
+                            applyTransform: false
+                        )
+                        return rendered.jpegData(compressionQuality: 0.94)
+                    }.value
+                    if let gradedData {
+                        finalDataToSave = gradedData
+                    }
+                }
+
+                self.lastCapturedData = finalDataToSave
+                if let img = ImageUtilities.downsample(data: finalDataToSave, maxPixelSize: 1200) {
                     self.lastCapturedImage = img
                 }
                 if let library = self.photoLibrary {
-                    let saveRes = await library.saveNewPhotoData(data)
+                    let saveRes = await library.saveNewPhotoData(finalDataToSave)
                     switch saveRes {
                     case .success:
-                        self.captureFeedback = self.isBurstModeEnabled
-                            ? "Đã lưu ảnh chụp liên tục vào Thư viện"
-                            : "Đã lưu ảnh chất lượng cao vào Thư viện"
+                        if let preset = activePreset {
+                            self.captureFeedback = "Đã chụp & lưu màu \(preset.name) vào Thư viện"
+                        } else {
+                            self.captureFeedback = self.isBurstModeEnabled
+                                ? "Đã lưu ảnh chụp liên tục vào Thư viện"
+                                : "Đã lưu ảnh chất lượng cao vào Thư viện"
+                        }
                     case .failure(let saveErr):
                         self.captureFeedback = saveErr.localizedDescription
                     }

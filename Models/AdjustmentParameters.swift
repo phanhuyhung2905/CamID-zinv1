@@ -316,6 +316,89 @@ struct CropTransform: Codable, Equatable, Hashable {
     }
 }
 
+// MARK: - Film Effects, Masking, Frames & Watermark
+
+enum LightLeakStyle: String, CaseIterable, Identifiable, Codable {
+    case none = "Không"
+    case warmAmber = "Nắng cam"
+    case classicRed = "Đỏ cổ điển"
+    case twilightViolet = "Ánh tím"
+    case goldenEdge = "Vàng chiều"
+
+    var id: String { rawValue }
+}
+
+enum PhotoFrameStyle: String, CaseIterable, Identifiable, Codable {
+    case none = "Không khung"
+    case leicaWhite = "Viền Leica Trắng (EXIF)"
+    case leicaDark = "Viền Leica Đen (EXIF)"
+    case polaroid = "Polaroid Cổ Điển"
+    case film35mm = "Khung Phim 35mm"
+
+    var id: String { rawValue }
+}
+
+enum WatermarkPosition: String, CaseIterable, Identifiable, Codable {
+    case bottomRight = "Góc dưới phải"
+    case bottomLeft = "Góc dưới trái"
+    case bottomCenter = "Giữa phía dưới"
+    case topLeft = "Góc trên trái"
+    case topRight = "Góc trên phải"
+
+    var id: String { rawValue }
+}
+
+struct MaskLayerAdjustment: Codable, Equatable, Hashable {
+    var exposure: Double = 0.0    // -1.5 ... +1.5
+    var contrast: Double = 0.0    // -0.6 ... +0.6
+    var saturation: Double = 0.0  // -0.8 ... +0.8
+    var temperature: Double = 0.0 // -0.8 ... +0.8
+
+    static let identity = MaskLayerAdjustment()
+
+    var isIdentity: Bool {
+        abs(exposure) < 0.005 && abs(contrast) < 0.005 && abs(saturation) < 0.005 && abs(temperature) < 0.005
+    }
+}
+
+struct LocalMaskingSettings: Codable, Equatable, Hashable {
+    var subject: MaskLayerAdjustment = .identity
+    var skyGradient: MaskLayerAdjustment = .identity
+    var skyFeather: Double = 0.45 // 0.15 ... 0.85 height of sky gradient
+
+    static let identity = LocalMaskingSettings()
+
+    var isIdentity: Bool {
+        subject.isIdentity && skyGradient.isIdentity
+    }
+}
+
+struct WatermarkSettings: Codable, Equatable, Hashable {
+    var isEnabled: Bool = false
+    var text: String = "CamID · ZIN"
+    var showLogo: Bool = true
+    var opacity: Double = 0.78
+    var sizeScale: Double = 1.0
+    var position: WatermarkPosition = .bottomRight
+
+    static let disabled = WatermarkSettings()
+}
+
+struct FramingAndStampSettings: Codable, Equatable, Hashable {
+    var frameStyle: PhotoFrameStyle = .none
+    var customCaption: String = ""
+    var showEXIFInFrame: Bool = true
+    var dateStampEnabled: Bool = false
+    var dateStampCustomText: String = ""
+    var watermark: WatermarkSettings = .disabled
+
+    static let none = FramingAndStampSettings()
+
+    var isIdentity: Bool {
+        frameStyle == .none && !dateStampEnabled && !watermark.isEnabled
+    }
+}
+
 // MARK: - Complete Color Recipe / Adjustment Formula
 
 struct ColorFormula: Codable, Equatable, Hashable {
@@ -338,6 +421,15 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var vignette: Double = 0.0        //  0.0 ... +1.0 (Dark corners)
     var backgroundBlur: Double = 0.0  //  0.0 ... +1.0 (Depth/Portrait bokeh blur)
 
+    // Cinema Film FX (Halation, Light Leak, Film Dust)
+    var halation: Double = 0.0        // 0.0 ... 1.0 (CineStill red glow around highlights)
+    var lightLeakStyle: LightLeakStyle = .none
+    var lightLeakIntensity: Double = 0.0 // 0.0 ... 1.0
+    var filmDust: Double = 0.0        // 0.0 ... 1.0
+
+    // Local Masking (Subject & Sky Gradient)
+    var masking: LocalMaskingSettings = .identity
+
     // Advanced Color Room
     var curves: RGBToneCurves = .identity
     var hsl: HSLSettings = .empty
@@ -349,6 +441,98 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var sepiaStrength: Double = 0.0      // 0...1
 
     static let identity = ColorFormula()
+
+    init(
+        exposure: Double = 0.0,
+        brightness: Double = 0.0,
+        contrast: Double = 0.0,
+        highlights: Double = 0.0,
+        shadows: Double = 0.0,
+        whites: Double = 0.0,
+        blacks: Double = 0.0,
+        temperature: Double = 0.0,
+        tint: Double = 0.0,
+        saturation: Double = 0.0,
+        vibrance: Double = 0.0,
+        sharpness: Double = 0.0,
+        clarity: Double = 0.0,
+        softBlur: Double = 0.0,
+        grain: Double = 0.0,
+        vignette: Double = 0.0,
+        backgroundBlur: Double = 0.0,
+        halation: Double = 0.0,
+        lightLeakStyle: LightLeakStyle = .none,
+        lightLeakIntensity: Double = 0.0,
+        filmDust: Double = 0.0,
+        masking: LocalMaskingSettings = .identity,
+        curves: RGBToneCurves = .identity,
+        hsl: HSLSettings = .empty,
+        splitToning: SplitToning = .identity,
+        selectiveColor: SelectiveColorSettings = .identity,
+        monochromeStrength: Double = 0.0,
+        sepiaStrength: Double = 0.0
+    ) {
+        self.exposure = exposure
+        self.brightness = brightness
+        self.contrast = contrast
+        self.highlights = highlights
+        self.shadows = shadows
+        self.whites = whites
+        self.blacks = blacks
+        self.temperature = temperature
+        self.tint = tint
+        self.saturation = saturation
+        self.vibrance = vibrance
+        self.sharpness = sharpness
+        self.clarity = clarity
+        self.softBlur = softBlur
+        self.grain = grain
+        self.vignette = vignette
+        self.backgroundBlur = backgroundBlur
+        self.halation = halation
+        self.lightLeakStyle = lightLeakStyle
+        self.lightLeakIntensity = lightLeakIntensity
+        self.filmDust = filmDust
+        self.masking = masking
+        self.curves = curves
+        self.hsl = hsl
+        self.splitToning = splitToning
+        self.selectiveColor = selectiveColor
+        self.monochromeStrength = monochromeStrength
+        self.sepiaStrength = sepiaStrength
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        blacks = try c.decodeIfPresent(Double.self, forKey: .blacks) ?? 0
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
+        vibrance = try c.decodeIfPresent(Double.self, forKey: .vibrance) ?? 0
+        sharpness = try c.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? 0
+        softBlur = try c.decodeIfPresent(Double.self, forKey: .softBlur) ?? 0
+        grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
+        vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
+        backgroundBlur = try c.decodeIfPresent(Double.self, forKey: .backgroundBlur) ?? 0
+        halation = try c.decodeIfPresent(Double.self, forKey: .halation) ?? 0
+        lightLeakStyle = try c.decodeIfPresent(LightLeakStyle.self, forKey: .lightLeakStyle) ?? .none
+        lightLeakIntensity = try c.decodeIfPresent(Double.self, forKey: .lightLeakIntensity) ?? 0
+        filmDust = try c.decodeIfPresent(Double.self, forKey: .filmDust) ?? 0
+        masking = try c.decodeIfPresent(LocalMaskingSettings.self, forKey: .masking) ?? .identity
+        curves = try c.decodeIfPresent(RGBToneCurves.self, forKey: .curves) ?? .identity
+        hsl = try c.decodeIfPresent(HSLSettings.self, forKey: .hsl) ?? .empty
+        splitToning = try c.decodeIfPresent(SplitToning.self, forKey: .splitToning) ?? .identity
+        selectiveColor = try c.decodeIfPresent(SelectiveColorSettings.self, forKey: .selectiveColor) ?? .identity
+        monochromeStrength = try c.decodeIfPresent(Double.self, forKey: .monochromeStrength) ?? 0
+        sepiaStrength = try c.decodeIfPresent(Double.self, forKey: .sepiaStrength) ?? 0
+    }
 
     var isIdentity: Bool {
         abs(exposure) < 0.001 &&
@@ -368,6 +552,10 @@ struct ColorFormula: Codable, Equatable, Hashable {
         abs(grain) < 0.001 &&
         abs(vignette) < 0.001 &&
         abs(backgroundBlur) < 0.001 &&
+        abs(halation) < 0.001 &&
+        (lightLeakStyle == .none || abs(lightLeakIntensity) < 0.001) &&
+        abs(filmDust) < 0.001 &&
+        masking.isIdentity &&
         abs(monochromeStrength) < 0.001 &&
         abs(sepiaStrength) < 0.001 &&
         curves.isIdentity &&
@@ -400,6 +588,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
             grain: grain * t,
             vignette: vignette * t,
             backgroundBlur: backgroundBlur * t,
+            halation: halation * t,
+            lightLeakStyle: lightLeakStyle,
+            lightLeakIntensity: lightLeakIntensity * t,
+            filmDust: filmDust * t,
+            masking: masking,
             curves: curves.scaled(by: t),
             hsl: hsl.scaled(by: t),
             splitToning: splitToning.scaled(by: t),
@@ -429,6 +622,11 @@ struct ColorFormula: Codable, Equatable, Hashable {
             grain: max(0.0, min(1.0, grain + manual.grain)),
             vignette: max(0.0, min(1.0, vignette + manual.vignette)),
             backgroundBlur: max(0.0, min(1.0, backgroundBlur + manual.backgroundBlur)),
+            halation: max(0.0, min(1.0, halation + manual.halation)),
+            lightLeakStyle: manual.lightLeakStyle != .none ? manual.lightLeakStyle : lightLeakStyle,
+            lightLeakIntensity: max(0.0, min(1.0, lightLeakIntensity + manual.lightLeakIntensity)),
+            filmDust: max(0.0, min(1.0, filmDust + manual.filmDust)),
+            masking: manual.masking.isIdentity ? masking : manual.masking,
             curves: curves.combined(with: manual.curves),
             hsl: hsl.combined(with: manual.hsl),
             splitToning: splitToning.combined(with: manual.splitToning),
@@ -446,8 +644,24 @@ struct EditRecipeState: Codable, Equatable, Hashable {
     var presetIntensity: Double = 1.0 // 0.0 ... 1.0
     var manualFormula: ColorFormula = .identity
     var transform: CropTransform = .identity
+    var framing: FramingAndStampSettings = .none
+    var importedLUTName: String? = nil
+    var importedLUTIntensity: Double = 1.0
 
     static let original = EditRecipeState()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selectedPresetID = try c.decodeIfPresent(String.self, forKey: .selectedPresetID)
+        presetIntensity = try c.decodeIfPresent(Double.self, forKey: .presetIntensity) ?? 1.0
+        manualFormula = try c.decodeIfPresent(ColorFormula.self, forKey: .manualFormula) ?? .identity
+        transform = try c.decodeIfPresent(CropTransform.self, forKey: .transform) ?? .identity
+        framing = try c.decodeIfPresent(FramingAndStampSettings.self, forKey: .framing) ?? .none
+        importedLUTName = try c.decodeIfPresent(String.self, forKey: .importedLUTName)
+        importedLUTIntensity = try c.decodeIfPresent(Double.self, forKey: .importedLUTIntensity) ?? 1.0
+    }
 
     func effectiveFormula(presetFormula: ColorFormula?) -> ColorFormula {
         let base = presetFormula?.scaled(by: presetIntensity) ?? .identity

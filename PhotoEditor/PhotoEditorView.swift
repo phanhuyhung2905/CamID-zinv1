@@ -22,6 +22,8 @@ struct PhotoEditorView: View {
     @State private var showImageAnalysis = false
     @State private var showSaveProjectSheet = false
     @State private var showCreatePresetSheet = false
+    @State private var showPublishingStudio = false
+    @State private var showAISuggestionsSheet = false
     @State private var projectTitleInput = ""
     @State private var customPresetNameInput = ""
     @State private var customPresetDescInput = ""
@@ -31,6 +33,7 @@ struct PhotoEditorView: View {
         case presets = "Bộ màu"
         case manual = "Thủ công"
         case advanced = "Nâng cao"
+        case framing = "Khung & Dấu"
         case crop = "Cắt & Xoay"
 
         var icon: String {
@@ -38,6 +41,7 @@ struct PhotoEditorView: View {
             case .presets: return "camera.filters"
             case .manual: return "slider.horizontal.3"
             case .advanced: return "waveform.path.ecg.rectangle"
+            case .framing: return "photo.artframe"
             case .crop: return "crop.rotate"
             }
         }
@@ -139,6 +143,12 @@ struct PhotoEditorView: View {
         .sheet(isPresented: $showCreatePresetSheet) {
             createCustomPresetSheet
         }
+        .sheet(isPresented: $showPublishingStudio) {
+            PublishingAndLUTStudioSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
+        }
+        .sheet(isPresented: $showAISuggestionsSheet) {
+            aiAutoMatchSheet
+        }
     }
 
     // MARK: - Empty Photo Selection Screen (Screen #6: Chọn ảnh)
@@ -210,6 +220,32 @@ struct PhotoEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
                             Text("Điện ảnh, Hoài cổ, Trong trẻo, Hàn Quốc, Nhật Bản, Đen trắng...")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(CamIDTheme.textMuted)
+                    }
+                    .padding(14)
+                    .camIDCard(cornerRadius: 18)
+                }
+
+                // Quick Collage & LUT Studio shortcut
+                Button {
+                    showPublishingStudio = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.grid.3x2.fill")
+                            .font(.title3)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .frame(width: 44, height: 44)
+                            .background(CamIDTheme.champagneGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Ghép khung ảnh · Tách Carousel · LUT & QR")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Ghép 2–4 ảnh tối giản, nhập tệp .cube và quét mã QR công thức màu")
                                 .font(.caption2)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -339,6 +375,9 @@ struct PhotoEditorView: View {
                     manualAdjustmentsPanel
                 case .advanced:
                     AdvancedColorRoomView(vm: vm)
+                        .frame(height: 258)
+                case .framing:
+                    FramingAndWatermarkPanel(vm: vm)
                         .frame(height: 258)
                 case .crop:
                     CropTransformView(vm: vm)
@@ -499,11 +538,23 @@ struct PhotoEditorView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 utilityPill(
+                    icon: "sparkles",
+                    title: "AI gợi ý màu",
+                    isActive: !vm.aiSuggestions.isEmpty
+                ) {
+                    showAISuggestionsSheet = true
+                }
+
+                utilityPill(
                     icon: "rectangle.split.2x1",
                     title: isComparingBeforeAfter ? "Tắt so sánh" : "So sánh trước/sau",
                     isActive: isComparingBeforeAfter
                 ) {
                     isComparingBeforeAfter.toggle()
+                }
+
+                utilityPill(icon: "qrcode", title: "LUT · QR · Ghép") {
+                    showPublishingStudio = true
                 }
 
                 utilityPill(icon: "doc.on.doc", title: "Sao chép thông số") {
@@ -833,5 +884,91 @@ struct PhotoEditorView: View {
         }
         try? modelContext.save()
         preferences.triggerHaptic(.light)
+    }
+
+    // MARK: - AI Vision Auto-Match Sheet
+
+    private var aiAutoMatchSheet: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .font(.title2)
+                                .foregroundStyle(CamIDTheme.champagneGold)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Gợi ý bộ màu thông minh (Vision)")
+                                    .font(.headline)
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                Text(vm.aiSceneSummary ?? "Đang phân tích ánh sáng & ngữ cảnh...")
+                                    .font(.caption)
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .camIDCard()
+
+                        if vm.isAnalyzingAI {
+                            HStack {
+                                Spacer()
+                                ProgressView().tint(CamIDTheme.champagneGold)
+                                Spacer()
+                            }
+                            .padding(.top, 20)
+                        } else {
+                            ForEach(vm.aiSuggestions) { suggestion in
+                                Button {
+                                    vm.selectPreset(suggestion.preset)
+                                    showAISuggestionsSheet = false
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Circle()
+                                            .fill(suggestion.preset.accentColor)
+                                            .frame(width: 14, height: 14)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack {
+                                                Text(suggestion.preset.name)
+                                                    .font(.subheadline.bold())
+                                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                                Text("· \(suggestion.preset.category.rawValue)")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(CamIDTheme.champagneGold)
+                                            }
+                                            Text(suggestion.reasonVN)
+                                                .font(.caption)
+                                                .foregroundStyle(CamIDTheme.textSecondary)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer()
+                                        Text("Áp dụng")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(CamIDTheme.deepBlack)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(CamIDTheme.champagneGold, in: Capsule())
+                                    }
+                                    .padding(14)
+                                    .camIDCard(cornerRadius: 16)
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("AI Gợi Ý Bộ Màu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { showAISuggestionsSheet = false }
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium])
     }
 }

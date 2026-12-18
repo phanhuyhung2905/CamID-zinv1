@@ -27,6 +27,12 @@ final class PhotoEditorViewModel: ObservableObject {
     @Published private(set) var presetThumbnails: [String: UIImage] = [:]
     private var smallThumbSource: UIImage? = nil
 
+    // Imported External .cube 3D LUT & Vision AI Auto-Match
+    @Published private(set) var loadedCustomLUT: LoadedCustomLUT? = nil
+    @Published private(set) var aiSceneSummary: String? = nil
+    @Published private(set) var aiSuggestions: [AIPresetSuggestion] = []
+    @Published private(set) var isAnalyzingAI: Bool = false
+
     // Feedback toast
     @Published var feedbackMessage: String? = nil
 
@@ -71,8 +77,99 @@ final class PhotoEditorViewModel: ObservableObject {
         lastCommittedRecipe = initialRecipe
         undoStack = []
         redoStack = []
+        aiSuggestions = []
+        aiSceneSummary = nil
 
         scheduleRender(immediate: true)
+        runAIAutoMatch(for: preview)
+    }
+
+    func runAIAutoMatch(for image: UIImage) {
+        isAnalyzingAI = true
+        Task {
+            let result = await AIAutoMatchService.recommendPresets(for: image)
+            self.aiSceneSummary = result.sceneSummaryVN
+            self.aiSuggestions = result.suggestions
+            self.isAnalyzingAI = false
+        }
+    }
+
+    func applyImportedLUT(_ lut: LoadedCustomLUT) {
+        pushUndoCheckpoint()
+        loadedCustomLUT = lut
+        recipe.importedLUTName = lut.name
+        recipe.importedLUTIntensity = 1.0
+        commitCurrentState()
+        scheduleRender(immediate: true)
+    }
+
+    func clearImportedLUT() {
+        pushUndoCheckpoint()
+        loadedCustomLUT = nil
+        recipe.importedLUTName = nil
+        commitCurrentState()
+        scheduleRender(immediate: true)
+    }
+
+    func applyDecodedQRRecipe(_ payload: LUTAndQRService.SharedQRRecipePayload) {
+        pushUndoCheckpoint()
+        recipe.selectedPresetID = payload.presetID
+        recipe.presetIntensity = payload.intensity
+        recipe.manualFormula = payload.formula
+        commitCurrentState()
+        scheduleRender(immediate: true)
+        feedbackMessage = "Đã áp dụng công thức QR: \(payload.name)"
+    }
+
+    func exportCarouselSplit(
+        slices: Int,
+        photoLibrary: PhotoLibraryService,
+        preferences: PreferencesStore
+    ) async -> Bool {
+        guard let rawData = rawOriginalData, slices >= 2 else { return false }
+        isExporting = true
+        defer { isExporting = false }
+
+        let formula = effectiveFormula
+        let transform = recipe.transform
+        let framing = recipe.framing
+        let lut = loadedCustomLUT
+        let lutIntensity = recipe.importedLUTIntensity
+        let fmt = preferences.exportFormat
+        let quality = preferences.exportQuality
+
+        let sliceDatas: [Data] = await Task.detached(priority: .userInitiated) {
+            guard let fullImage = UIImage(data: rawData) else { return [] }
+            let rendered = ImageProcessingEngine.shared.render(
+                sourceImage: fullImage,
+                rawDataForDepth: rawData,
+                formula: formula,
+                transform: transform,
+                framing: framing,
+                customLUT: lut,
+                customLUTIntensity: lutIntensity,
+                applyTransform: true
+            )
+            guard let cg = rendered.cgImage else { return [] }
+            let sliceW = cg.width / slices
+            var results: [Data] = []
+            for i in 0..<slices {
+                let rect = CGRect(x: i * sliceW, y: 0, width: sliceW, height: cg.height)
+                if let cropped = cg.cropping(to: rect) {
+                    let ui = UIImage(cgImage: cropped)
+                    if let encoded = ImageUtilities.encode(ui, format: fmt, quality: quality) {
+                        results.append(encoded)
+                    }
+                }
+            }
+            return results
+        }.value
+
+        guard !sliceDatas.isEmpty else { return false }
+        for d in sliceDatas {
+            _ = await photoLibrary.saveNewPhotoData(d)
+        }
+        return true
     }
 
     func loadBatch(datas: [Data]) {
@@ -194,7 +291,10 @@ final class PhotoEditorViewModel: ObservableObject {
         guard let source = previewSourceImage else { return }
         let formula = effectiveFormula
         let transform = recipe.transform
-        let depthData = formula.backgroundBlur > 0.01 ? rawOriginalData : nil
+        let framing = recipe.framing
+        let lut = loadedCustomLUT
+        let lutIntensity = recipe.importedLUTIntensity
+        let rawEXIF = rawOriginalData
 
         renderTask?.cancel()
         renderTask = Task {
@@ -208,18 +308,22 @@ final class PhotoEditorViewModel: ObservableObject {
                 let engine = ImageProcessingEngine.shared
                 let edited = engine.render(
                     sourceImage: source,
-                    rawDataForDepth: depthData,
+                    rawDataForDepth: rawEXIF,
                     formula: formula,
                     transform: transform,
+                    framing: framing,
+                    customLUT: lut,
+                    customLUTIntensity: lutIntensity,
                     applyTransform: true
                 )
-                let origTransformed = transform.isIdentity
+                let origTransformed = (transform.isIdentity && framing.isIdentity)
                     ? source
                     : engine.render(
                         sourceImage: source,
-                        rawDataForDepth: nil,
+                        rawDataForDepth: rawEXIF,
                         formula: .identity,
                         transform: transform,
+                        framing: framing,
                         applyTransform: true
                     )
                 return (edited, origTransformed)
@@ -317,6 +421,9 @@ final class PhotoEditorViewModel: ObservableObject {
 
         let formula = effectiveFormula
         let transform = recipe.transform
+        let framing = recipe.framing
+        let lut = loadedCustomLUT
+        let lutIntensity = recipe.importedLUTIntensity
         let fmt = preferences.exportFormat
         let quality = preferences.exportQuality
 
@@ -324,9 +431,12 @@ final class PhotoEditorViewModel: ObservableObject {
             guard let fullImage = UIImage(data: rawData) else { return nil }
             let rendered = ImageProcessingEngine.shared.render(
                 sourceImage: fullImage,
-                rawDataForDepth: formula.backgroundBlur > 0.01 ? rawData : nil,
+                rawDataForDepth: rawData,
                 formula: formula,
                 transform: transform,
+                framing: framing,
+                customLUT: lut,
+                customLUTIntensity: lutIntensity,
                 applyTransform: true
             )
             return ImageUtilities.encode(rendered, format: fmt, quality: quality)
@@ -368,6 +478,9 @@ final class PhotoEditorViewModel: ObservableObject {
 
         let formula = effectiveFormula
         let transform = recipe.transform
+        let framing = recipe.framing
+        let lut = loadedCustomLUT
+        let lutIntensity = recipe.importedLUTIntensity
         let fmt = preferences.exportFormat
         let quality = preferences.exportQuality
         var savedCount = 0
@@ -378,9 +491,12 @@ final class PhotoEditorViewModel: ObservableObject {
                 guard let img = UIImage(data: data) else { return nil }
                 let rendered = ImageProcessingEngine.shared.render(
                     sourceImage: img,
-                    rawDataForDepth: formula.backgroundBlur > 0.01 ? data : nil,
+                    rawDataForDepth: data,
                     formula: formula,
                     transform: transform,
+                    framing: framing,
+                    customLUT: lut,
+                    customLUTIntensity: lutIntensity,
                     applyTransform: true
                 )
                 return ImageUtilities.encode(rendered, format: fmt, quality: quality)

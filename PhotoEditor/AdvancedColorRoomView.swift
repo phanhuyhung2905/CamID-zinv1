@@ -11,8 +11,9 @@ struct AdvancedColorRoomView: View {
         case curves = "Đường cong"
         case hsl = "HSL"
         case splitTone = "Chia tông"
+        case masking = "Mặt nạ vùng"
         case selective = "Chọn lọc"
-        case effects = "Hiệu ứng"
+        case effects = "Phim & Hiệu ứng"
     }
 
     enum CurveChannel: String, CaseIterable {
@@ -61,6 +62,8 @@ struct AdvancedColorRoomView: View {
                         hslSection
                     case .splitTone:
                         splitToneSection
+                    case .masking:
+                        localMaskingSection
                     case .selective:
                         selectiveColorSection
                     case .effects:
@@ -318,10 +321,125 @@ struct AdvancedColorRoomView: View {
         .camIDCard(cornerRadius: 14)
     }
 
-    // MARK: - 6, 7, 8. Film Grain, Vignette, Depth/Portrait Background Blur
+    // MARK: - Local Masking (Subject + Sky Gradient)
+
+    private var localMaskingSection: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                HStack {
+                    Text("MẶT NẠ CHỦ THỂ (TÁCH VISION)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                    Spacer()
+                    Button("Đặt lại") {
+                        vm.recipe.manualFormula.masking.subject = .identity
+                        vm.commitCurrentState()
+                        vm.scheduleRender(immediate: true)
+                    }
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.textSecondary)
+                }
+
+                ParameterSliderRow(title: "Phơi sáng chủ thể", value: $vm.recipe.manualFormula.masking.subject.exposure, range: -1.5...1.5, displayMultiplier: 66) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.subject.exposure) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Tương phản chủ thể", value: $vm.recipe.manualFormula.masking.subject.contrast, range: -0.6...0.6) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.subject.contrast) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Bão hòa chủ thể", value: $vm.recipe.manualFormula.masking.subject.saturation, range: -0.8...0.8) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.subject.saturation) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Nhiệt độ chủ thể", value: $vm.recipe.manualFormula.masking.subject.temperature, range: -0.8...0.8) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.subject.temperature) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12)
+            .camIDCard(cornerRadius: 14)
+
+            VStack(spacing: 10) {
+                HStack {
+                    Text("MẶT NẠ BẦU TRỜI / NỀN TRÊN (GRADIENT)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(Color(hex: "60A5FA"))
+                    Spacer()
+                    Button("Đặt lại") {
+                        vm.recipe.manualFormula.masking.skyGradient = .identity
+                        vm.commitCurrentState()
+                        vm.scheduleRender(immediate: true)
+                    }
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.textSecondary)
+                }
+
+                ParameterSliderRow(title: "Phơi sáng bầu trời", value: $vm.recipe.manualFormula.masking.skyGradient.exposure, range: -1.5...1.5, displayMultiplier: 66) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.skyGradient.exposure) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Bão hòa bầu trời", value: $vm.recipe.manualFormula.masking.skyGradient.saturation, range: -0.8...0.8) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.skyGradient.saturation) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Nhiệt độ bầu trời", value: $vm.recipe.manualFormula.masking.skyGradient.temperature, range: -0.8...0.8) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.skyGradient.temperature) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Độ phủ vùng trời", value: $vm.recipe.manualFormula.masking.skyFeather, range: 0.15...0.85, defaultValue: 0.45, unitSuffix: "%") { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.masking.skyFeather) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12)
+            .camIDCard(cornerRadius: 14)
+        }
+    }
+
+    // MARK: - 6, 7, 8. Film FX (Halation, Light Leak, Dust, Grain, Vignette, Bokeh Blur)
 
     private var effectsSection: some View {
         VStack(spacing: 12) {
+            Text("HIỆU ỨNG PHIM ĐIỆN ẢNH")
+                .font(.caption2.bold())
+                .foregroundStyle(CamIDTheme.champagneGold)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            ParameterSliderRow(
+                title: "Halation (Quầng đỏ ánh đèn phim 800T)",
+                value: $vm.recipe.manualFormula.halation,
+                range: 0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.halation) { _, _ in vm.scheduleRender() }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Lọt sáng phim (Light Leak)")
+                    .font(.caption.bold())
+                    .foregroundStyle(CamIDTheme.pureWhite)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(LightLeakStyle.allCases) { style in
+                            let selected = (vm.recipe.manualFormula.lightLeakStyle == style)
+                            Button {
+                                vm.recipe.manualFormula.lightLeakStyle = style
+                                if style != .none && vm.recipe.manualFormula.lightLeakIntensity < 0.1 {
+                                    vm.recipe.manualFormula.lightLeakIntensity = 0.6
+                                }
+                                vm.commitCurrentState()
+                                vm.scheduleRender(immediate: true)
+                            } label: {
+                                Text(style.rawValue)
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(selected ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                            }
+                        }
+                    }
+                }
+                if vm.recipe.manualFormula.lightLeakStyle != .none {
+                    ParameterSliderRow(
+                        title: "Cường độ lọt sáng",
+                        value: $vm.recipe.manualFormula.lightLeakIntensity,
+                        range: 0...1.0
+                    ) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.lightLeakIntensity) { _, _ in vm.scheduleRender() }
+                }
+            }
+
+            ParameterSliderRow(
+                title: "Bụi phim cổ điển (Film Dust)",
+                value: $vm.recipe.manualFormula.filmDust,
+                range: 0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.filmDust) { _, _ in vm.scheduleRender() }
+
             ParameterSliderRow(
                 title: "Hiệu ứng hạt phim",
                 value: $vm.recipe.manualFormula.grain,
