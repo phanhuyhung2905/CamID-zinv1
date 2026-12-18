@@ -1114,17 +1114,11 @@ final class CameraService: NSObject, ObservableObject {
             guard let self else { return }
             let evs: [Float] = [-1.5, 0.0, 1.5]
             let bracketed = evs.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
-            guard let settings = AVCapturePhotoBracketSettings(
+            let settings = AVCapturePhotoBracketSettings(
                 rawPixelFormatType: 0,
                 processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg],
                 bracketedSettings: bracketed
-            ) else {
-                Task { @MainActor [weak self] in
-                    self?.isCapturingHDRBracket = false
-                    self?.executeCapture(burstCount: 1)
-                }
-                return
-            }
+            )
             settings.maxPhotoDimensions = output.maxPhotoDimensions
             output.capturePhoto(with: settings, delegate: self)
         }
