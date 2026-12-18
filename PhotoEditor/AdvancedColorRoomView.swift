@@ -1,0 +1,364 @@
+import SwiftUI
+
+struct AdvancedColorRoomView: View {
+    @ObservedObject var vm: PhotoEditorViewModel
+
+    @State private var activeSection: RoomSection = .curves
+    @State private var activeCurveChannel: CurveChannel = .master
+    @State private var activeHSLChannel: HSLColorChannel = .red
+
+    enum RoomSection: String, CaseIterable {
+        case curves = "Đường cong"
+        case hsl = "HSL"
+        case splitTone = "Chia tông"
+        case selective = "Chọn lọc"
+        case effects = "Hiệu ứng"
+    }
+
+    enum CurveChannel: String, CaseIterable {
+        case master = "RGB"
+        case red = "Đỏ"
+        case green = "Lục"
+        case blue = "Lam"
+
+        var color: Color {
+            switch self {
+            case .master: return CamIDTheme.champagneGold
+            case .red: return Color(hex: "EF4444")
+            case .green: return Color(hex: "22C55E")
+            case .blue: return Color(hex: "3B82F6")
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // Section Selector
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(RoomSection.allCases, id: \.self) { sec in
+                        Button {
+                            activeSection = sec
+                        } label: {
+                            Text(sec.rawValue)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(activeSection == sec ? CamIDTheme.deepBlack : CamIDTheme.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(activeSection == sec ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    switch activeSection {
+                    case .curves:
+                        curvesSection
+                    case .hsl:
+                        hslSection
+                    case .splitTone:
+                        splitToneSection
+                    case .selective:
+                        selectiveColorSection
+                    case .effects:
+                        effectsSection
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
+        }
+    }
+
+    // MARK: - 1 & 2. RGB + Individual Channel Tone Curves
+
+    private var curvesSection: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ForEach(CurveChannel.allCases, id: \.self) { ch in
+                    Button {
+                        activeCurveChannel = ch
+                    } label: {
+                        Text(ch.rawValue)
+                            .font(.caption.bold())
+                            .foregroundStyle(activeCurveChannel == ch ? CamIDTheme.deepBlack : ch.color)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(activeCurveChannel == ch ? ch.color : CamIDTheme.surfaceElevated, in: Capsule())
+                    }
+                }
+
+                Button("Đặt lại") {
+                    vm.pushUndoCheckpoint()
+                    switch activeCurveChannel {
+                    case .master: vm.recipe.manualFormula.curves.master = .identity
+                    case .red: vm.recipe.manualFormula.curves.red = .identity
+                    case .green: vm.recipe.manualFormula.curves.green = .identity
+                    case .blue: vm.recipe.manualFormula.curves.blue = .identity
+                    }
+                    vm.commitCurrentState()
+                    vm.scheduleRender(immediate: true)
+                }
+                .font(.caption.bold())
+                .foregroundStyle(CamIDTheme.textSecondary)
+            }
+
+            InteractiveCurveCanvas(
+                curve: bindingForCurve(activeCurveChannel),
+                lineColor: activeCurveChannel.color
+            ) {
+                vm.commitCurrentState()
+                vm.scheduleRender(immediate: true)
+            }
+            .onChange(of: vm.recipe.manualFormula.curves) { _, _ in
+                vm.scheduleRender(immediate: false)
+            }
+
+            Text("Kéo trực tiếp 5 điểm trên đường cong (Đen · Tối · Trung tính · Sáng · Trắng) để tinh chỉnh tương phản theo từng kênh màu.")
+                .font(.caption2)
+                .foregroundStyle(CamIDTheme.textSecondary)
+        }
+    }
+
+    private func bindingForCurve(_ channel: CurveChannel) -> Binding<ToneCurvePoints> {
+        switch channel {
+        case .master: return $vm.recipe.manualFormula.curves.master
+        case .red: return $vm.recipe.manualFormula.curves.red
+        case .green: return $vm.recipe.manualFormula.curves.green
+        case .blue: return $vm.recipe.manualFormula.curves.blue
+        }
+    }
+
+    // MARK: - 3. 8-Band HSL Tuner
+
+    private var hslSection: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(HSLColorChannel.allCases) { ch in
+                        let selected = (activeHSLChannel == ch)
+                        Button {
+                            activeHSLChannel = ch
+                        } label: {
+                            VStack(spacing: 4) {
+                                Circle()
+                                    .fill(Color(hex: ch.swatchHex))
+                                    .frame(width: 26, height: 26)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(selected ? CamIDTheme.pureWhite : Color.clear, lineWidth: 2)
+                                    )
+                                Text(ch.vietnameseName)
+                                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                                    .foregroundStyle(selected ? CamIDTheme.pureWhite : CamIDTheme.textSecondary)
+                            }
+                            .padding(.horizontal, 6)
+                        }
+                    }
+                }
+            }
+
+            let adjBinding = Binding<HSLAdjustment>(
+                get: { vm.recipe.manualFormula.hsl[activeHSLChannel] },
+                set: {
+                    vm.recipe.manualFormula.hsl[activeHSLChannel] = $0
+                    vm.scheduleRender(immediate: false)
+                }
+            )
+
+            VStack(spacing: 10) {
+                ParameterSliderRow(
+                    title: "Sắc độ (\(activeHSLChannel.vietnameseName))",
+                    value: Binding(get: { adjBinding.wrappedValue.hue }, set: { var v = adjBinding.wrappedValue; v.hue = $0; adjBinding.wrappedValue = v }),
+                    range: -1.0...1.0
+                ) { vm.commitCurrentState() }
+
+                ParameterSliderRow(
+                    title: "Độ bão hòa (\(activeHSLChannel.vietnameseName))",
+                    value: Binding(get: { adjBinding.wrappedValue.saturation }, set: { var v = adjBinding.wrappedValue; v.saturation = $0; adjBinding.wrappedValue = v }),
+                    range: -1.0...1.0
+                ) { vm.commitCurrentState() }
+
+                ParameterSliderRow(
+                    title: "Độ sáng (\(activeHSLChannel.vietnameseName))",
+                    value: Binding(get: { adjBinding.wrappedValue.luminance }, set: { var v = adjBinding.wrappedValue; v.luminance = $0; adjBinding.wrappedValue = v }),
+                    range: -1.0...1.0
+                ) { vm.commitCurrentState() }
+            }
+            .padding(12)
+            .camIDCard(cornerRadius: 14)
+        }
+    }
+
+    // MARK: - 4. Split Toning (Highlights & Shadows)
+
+    private var splitToneSection: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                Text("VÙNG SÁNG (HIGHLIGHTS)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.champagneGold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ParameterSliderRow(
+                    title: "Sắc màu vùng sáng",
+                    value: $vm.recipe.manualFormula.splitToning.highlightHue,
+                    range: 0...360,
+                    defaultValue: 40,
+                    unitSuffix: "°",
+                    displayMultiplier: 1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.splitToning.highlightHue) { _, _ in vm.scheduleRender() }
+
+                ParameterSliderRow(
+                    title: "Độ mạnh vùng sáng",
+                    value: $vm.recipe.manualFormula.splitToning.highlightSaturation,
+                    range: 0...1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.splitToning.highlightSaturation) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12)
+            .camIDCard(cornerRadius: 14)
+
+            VStack(spacing: 10) {
+                Text("VÙNG TỐI (SHADOWS)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(Color(hex: "60A5FA"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ParameterSliderRow(
+                    title: "Sắc màu vùng tối",
+                    value: $vm.recipe.manualFormula.splitToning.shadowHue,
+                    range: 0...360,
+                    defaultValue: 210,
+                    unitSuffix: "°",
+                    displayMultiplier: 1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.splitToning.shadowHue) { _, _ in vm.scheduleRender() }
+
+                ParameterSliderRow(
+                    title: "Độ mạnh vùng tối",
+                    value: $vm.recipe.manualFormula.splitToning.shadowSaturation,
+                    range: 0...1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.splitToning.shadowSaturation) { _, _ in vm.scheduleRender() }
+
+                ParameterSliderRow(
+                    title: "Cân bằng sáng / tối",
+                    value: $vm.recipe.manualFormula.splitToning.balance,
+                    range: -1.0...1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.splitToning.balance) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12)
+            .camIDCard(cornerRadius: 14)
+        }
+    }
+
+    // MARK: - 5. Selective Color
+
+    private var selectiveColorSection: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("Màu đang chọn lọc")
+                    .font(.caption.bold())
+                    .foregroundStyle(CamIDTheme.pureWhite)
+                Spacer()
+                Circle()
+                    .fill(Color(hue: vm.recipe.manualFormula.selectiveColor.targetHueDegrees / 360.0, saturation: 0.85, brightness: 0.95))
+                    .frame(width: 22, height: 22)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+            }
+
+            ParameterSliderRow(
+                title: "Góc màu mục tiêu",
+                value: $vm.recipe.manualFormula.selectiveColor.targetHueDegrees,
+                range: 0...360,
+                defaultValue: 30,
+                unitSuffix: "°",
+                displayMultiplier: 1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.selectiveColor.targetHueDegrees) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Độ rộng vùng màu",
+                value: $vm.recipe.manualFormula.selectiveColor.hueRange,
+                range: 12...90,
+                defaultValue: 36,
+                unitSuffix: "°",
+                displayMultiplier: 1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.selectiveColor.hueRange) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Dịch chuyển sắc độ",
+                value: $vm.recipe.manualFormula.selectiveColor.hueShift,
+                range: -1.0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.selectiveColor.hueShift) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Bão hòa chọn lọc",
+                value: $vm.recipe.manualFormula.selectiveColor.saturationShift,
+                range: -1.0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.selectiveColor.saturationShift) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Độ sáng chọn lọc",
+                value: $vm.recipe.manualFormula.selectiveColor.luminanceShift,
+                range: -1.0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.selectiveColor.luminanceShift) { _, _ in vm.scheduleRender() }
+        }
+        .padding(12)
+        .camIDCard(cornerRadius: 14)
+    }
+
+    // MARK: - 6, 7, 8. Film Grain, Vignette, Depth/Portrait Background Blur
+
+    private var effectsSection: some View {
+        VStack(spacing: 12) {
+            ParameterSliderRow(
+                title: "Hiệu ứng hạt phim",
+                value: $vm.recipe.manualFormula.grain,
+                range: 0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.grain) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Hiệu ứng tối góc",
+                value: $vm.recipe.manualFormula.vignette,
+                range: 0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.vignette) { _, _ in vm.scheduleRender() }
+
+            ParameterSliderRow(
+                title: "Làm mờ nhẹ (Ánh mơ màng)",
+                value: $vm.recipe.manualFormula.softBlur,
+                range: 0...1.0
+            ) { vm.commitCurrentState() }
+            .onChange(of: vm.recipe.manualFormula.softBlur) { _, _ in vm.scheduleRender() }
+
+            Divider().overlay(Color.white.opacity(0.1))
+
+            VStack(alignment: .leading, spacing: 6) {
+                ParameterSliderRow(
+                    title: "Làm mờ hậu cảnh (Chiều sâu / Chủ thể)",
+                    value: $vm.recipe.manualFormula.backgroundBlur,
+                    range: 0...1.0
+                ) { vm.commitCurrentState() }
+                .onChange(of: vm.recipe.manualFormula.backgroundBlur) { _, _ in vm.scheduleRender() }
+
+                Text("Tự động sử dụng dữ liệu chiều sâu chân dung nếu ảnh có, hoặc tách chủ thể thông minh bằng Vision.")
+                    .font(.caption2)
+                    .foregroundStyle(CamIDTheme.textSecondary)
+            }
+        }
+        .padding(12)
+        .camIDCard(cornerRadius: 14)
+    }
+}

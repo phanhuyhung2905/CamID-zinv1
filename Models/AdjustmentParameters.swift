@@ -1,0 +1,456 @@
+import Foundation
+import CoreGraphics
+
+// MARK: - 5-Point Tone Curve (0.0 -> 1.0)
+
+struct ToneCurvePoints: Codable, Equatable, Hashable {
+    var p0: Double = 0.0    // Đen (x = 0.0)
+    var p1: Double = 0.25   // Vùng tối (x = 0.25)
+    var p2: Double = 0.50   // Trung tính (x = 0.50)
+    var p3: Double = 0.75   // Vùng sáng (x = 0.75)
+    var p4: Double = 1.0    // Trắng (x = 1.0)
+
+    static let identity = ToneCurvePoints()
+
+    var isIdentity: Bool {
+        abs(p0 - 0.0) < 0.002 &&
+        abs(p1 - 0.25) < 0.002 &&
+        abs(p2 - 0.50) < 0.002 &&
+        abs(p3 - 0.75) < 0.002 &&
+        abs(p4 - 1.0) < 0.002
+    }
+
+    var values: [Double] {
+        get { [p0, p1, p2, p3, p4] }
+        set {
+            guard newValue.count == 5 else { return }
+            p0 = min(max(newValue[0], 0.0), 1.0)
+            p1 = min(max(newValue[1], 0.0), 1.0)
+            p2 = min(max(newValue[2], 0.0), 1.0)
+            p3 = min(max(newValue[3], 0.0), 1.0)
+            p4 = min(max(newValue[4], 0.0), 1.0)
+        }
+    }
+
+    /// True mathematical interpolation between identity curve and target curve.
+    func scaled(by intensity: Double) -> ToneCurvePoints {
+        let t = max(0.0, min(1.0, intensity))
+        return ToneCurvePoints(
+            p0: 0.0 + (p0 - 0.0) * t,
+            p1: 0.25 + (p1 - 0.25) * t,
+            p2: 0.50 + (p2 - 0.50) * t,
+            p3: 0.75 + (p3 - 0.75) * t,
+            p4: 1.0 + (p4 - 1.0) * t
+        )
+    }
+
+    func combined(with other: ToneCurvePoints) -> ToneCurvePoints {
+        ToneCurvePoints(
+            p0: min(max(p0 + (other.p0 - 0.0), 0.0), 1.0),
+            p1: min(max(p1 + (other.p1 - 0.25), 0.0), 1.0),
+            p2: min(max(p2 + (other.p2 - 0.50), 0.0), 1.0),
+            p3: min(max(p3 + (other.p3 - 0.75), 0.0), 1.0),
+            p4: min(max(p4 + (other.p4 - 1.0), 0.0), 1.0)
+        )
+    }
+}
+
+struct RGBToneCurves: Codable, Equatable, Hashable {
+    var master: ToneCurvePoints = .identity
+    var red: ToneCurvePoints = .identity
+    var green: ToneCurvePoints = .identity
+    var blue: ToneCurvePoints = .identity
+
+    static let identity = RGBToneCurves()
+
+    var isIdentity: Bool {
+        master.isIdentity && red.isIdentity && green.isIdentity && blue.isIdentity
+    }
+
+    func scaled(by t: Double) -> RGBToneCurves {
+        RGBToneCurves(
+            master: master.scaled(by: t),
+            red: red.scaled(by: t),
+            green: green.scaled(by: t),
+            blue: blue.scaled(by: t)
+        )
+    }
+
+    func combined(with other: RGBToneCurves) -> RGBToneCurves {
+        RGBToneCurves(
+            master: master.combined(with: other.master),
+            red: red.combined(with: other.red),
+            green: green.combined(with: other.green),
+            blue: blue.combined(with: other.blue)
+        )
+    }
+}
+
+// MARK: - 8-Band HSL (Hue / Saturation / Luminance)
+
+enum HSLColorChannel: String, CaseIterable, Identifiable, Codable {
+    case red
+    case orange
+    case yellow
+    case green
+    case aqua
+    case blue
+    case purple
+    case magenta
+
+    var id: String { rawValue }
+
+    var vietnameseName: String {
+        switch self {
+        case .red: return "Đỏ"
+        case .orange: return "Cam"
+        case .yellow: return "Vàng"
+        case .green: return "Xanh lá"
+        case .aqua: return "Xanh ngọc"
+        case .blue: return "Xanh dương"
+        case .purple: return "Tím"
+        case .magenta: return "Hồng tím"
+        }
+    }
+
+    var swatchHex: String {
+        switch self {
+        case .red: return "E5484D"
+        case .orange: return "F78B2C"
+        case .yellow: return "E9C440"
+        case .green: return "45B86E"
+        case .aqua: return "2FC3C3"
+        case .blue: return "3B82F6"
+        case .purple: return "8B5CF6"
+        case .magenta: return "EC4899"
+        }
+    }
+
+    /// Center hue angle in degrees [0, 360)
+    var centerHueDegrees: Double {
+        switch self {
+        case .red: return 0
+        case .orange: return 32
+        case .yellow: return 62
+        case .green: return 125
+        case .aqua: return 180
+        case .blue: return 225
+        case .purple: return 275
+        case .magenta: return 320
+        }
+    }
+}
+
+struct HSLAdjustment: Codable, Equatable, Hashable {
+    var hue: Double = 0.0        // -1.0 ... 1.0 (-30° ... +30°)
+    var saturation: Double = 0.0 // -1.0 ... 1.0
+    var luminance: Double = 0.0  // -1.0 ... 1.0
+
+    var isZero: Bool {
+        abs(hue) < 0.001 && abs(saturation) < 0.001 && abs(luminance) < 0.001
+    }
+
+    func scaled(by t: Double) -> HSLAdjustment {
+        HSLAdjustment(hue: hue * t, saturation: saturation * t, luminance: luminance * t)
+    }
+
+    func combined(with other: HSLAdjustment) -> HSLAdjustment {
+        HSLAdjustment(
+            hue: max(-1.0, min(1.0, hue + other.hue)),
+            saturation: max(-1.0, min(1.0, saturation + other.saturation)),
+            luminance: max(-1.0, min(1.0, luminance + other.luminance))
+        )
+    }
+}
+
+struct HSLSettings: Codable, Equatable, Hashable {
+    var adjustments: [HSLColorChannel: HSLAdjustment] = [:]
+
+    static let empty = HSLSettings()
+
+    var isIdentity: Bool {
+        adjustments.values.allSatisfy { $0.isZero }
+    }
+
+    subscript(channel: HSLColorChannel) -> HSLAdjustment {
+        get { adjustments[channel] ?? HSLAdjustment() }
+        set { adjustments[channel] = newValue }
+    }
+
+    func scaled(by t: Double) -> HSLSettings {
+        var out: [HSLColorChannel: HSLAdjustment] = [:]
+        for (k, v) in adjustments where !v.isZero {
+            out[k] = v.scaled(by: t)
+        }
+        return HSLSettings(adjustments: out)
+    }
+
+    func combined(with other: HSLSettings) -> HSLSettings {
+        var out = adjustments
+        for (k, v) in other.adjustments {
+            let base = out[k] ?? HSLAdjustment()
+            out[k] = base.combined(with: v)
+        }
+        return HSLSettings(adjustments: out)
+    }
+}
+
+// MARK: - Split Toning (Chia tông vùng sáng & vùng tối)
+
+struct SplitToning: Codable, Equatable, Hashable {
+    var highlightHue: Double = 40.0        // 0...360°
+    var highlightSaturation: Double = 0.0  // 0...1.0
+    var shadowHue: Double = 210.0          // 0...360°
+    var shadowSaturation: Double = 0.0     // 0...1.0
+    var balance: Double = 0.0              // -1.0 (nghiêng tối) ... +1.0 (nghiêng sáng)
+
+    static let identity = SplitToning()
+
+    var isIdentity: Bool {
+        highlightSaturation < 0.002 && shadowSaturation < 0.002
+    }
+
+    func scaled(by t: Double) -> SplitToning {
+        SplitToning(
+            highlightHue: highlightHue,
+            highlightSaturation: highlightSaturation * t,
+            shadowHue: shadowHue,
+            shadowSaturation: shadowSaturation * t,
+            balance: balance
+        )
+    }
+
+    func combined(with other: SplitToning) -> SplitToning {
+        if other.isIdentity { return self }
+        if self.isIdentity { return other }
+        return SplitToning(
+            highlightHue: other.highlightSaturation > 0.01 ? other.highlightHue : highlightHue,
+            highlightSaturation: min(1.0, highlightSaturation + other.highlightSaturation),
+            shadowHue: other.shadowSaturation > 0.01 ? other.shadowHue : shadowHue,
+            shadowSaturation: min(1.0, shadowSaturation + other.shadowSaturation),
+            balance: max(-1.0, min(1.0, (balance + other.balance) * 0.5))
+        )
+    }
+}
+
+// MARK: - Selective Color (Điều chỉnh sắc độ chọn lọc)
+
+struct SelectiveColorSettings: Codable, Equatable, Hashable {
+    var targetHueDegrees: Double = 30.0 // 0...360°
+    var hueRange: Double = 36.0         // 10...90°
+    var hueShift: Double = 0.0          // -1...1
+    var saturationShift: Double = 0.0   // -1...1
+    var luminanceShift: Double = 0.0    // -1...1
+
+    static let identity = SelectiveColorSettings()
+
+    var isIdentity: Bool {
+        abs(hueShift) < 0.002 && abs(saturationShift) < 0.002 && abs(luminanceShift) < 0.002
+    }
+
+    func scaled(by t: Double) -> SelectiveColorSettings {
+        SelectiveColorSettings(
+            targetHueDegrees: targetHueDegrees,
+            hueRange: hueRange,
+            hueShift: hueShift * t,
+            saturationShift: saturationShift * t,
+            luminanceShift: luminanceShift * t
+        )
+    }
+}
+
+// MARK: - Crop & Transform
+
+enum CropAspectRatio: String, CaseIterable, Identifiable, Codable {
+    case free = "Tự do"
+    case square = "1:1"
+    case portrait45 = "4:5"
+    case portrait34 = "3:4"
+    case landscape169 = "16:9"
+
+    var id: String { rawValue }
+
+    var ratio: CGFloat? {
+        switch self {
+        case .free: return nil
+        case .square: return 1.0
+        case .portrait45: return 4.0 / 5.0
+        case .portrait34: return 3.0 / 4.0
+        case .landscape169: return 16.0 / 9.0
+        }
+    }
+}
+
+struct CropTransform: Codable, Equatable, Hashable {
+    var aspectRatio: CropAspectRatio = .free
+    var normalizedRectX: Double = 0.0
+    var normalizedRectY: Double = 0.0
+    var normalizedRectW: Double = 1.0
+    var normalizedRectH: Double = 1.0
+    var quarterTurns: Int = 0        // 0, 1, 2, 3 (90° increments)
+    var straightenDegrees: Double = 0.0 // -25° ... +25°
+    var flipHorizontal: Bool = false
+    var flipVertical: Bool = false
+
+    static let identity = CropTransform()
+
+    var normalizedRect: CGRect {
+        get { CGRect(x: normalizedRectX, y: normalizedRectY, width: normalizedRectW, height: normalizedRectH) }
+        set {
+            normalizedRectX = max(0, min(0.95, newValue.origin.x))
+            normalizedRectY = max(0, min(0.95, newValue.origin.y))
+            normalizedRectW = max(0.05, min(1.0 - normalizedRectX, newValue.width))
+            normalizedRectH = max(0.05, min(1.0 - normalizedRectY, newValue.height))
+        }
+    }
+
+    var isIdentity: Bool {
+        quarterTurns % 4 == 0 &&
+        abs(straightenDegrees) < 0.1 &&
+        !flipHorizontal &&
+        !flipVertical &&
+        abs(normalizedRectX) < 0.002 &&
+        abs(normalizedRectY) < 0.002 &&
+        abs(normalizedRectW - 1.0) < 0.002 &&
+        abs(normalizedRectH - 1.0) < 0.002
+    }
+}
+
+// MARK: - Complete Color Recipe / Adjustment Formula
+
+struct ColorFormula: Codable, Equatable, Hashable {
+    // 15 Core Sliders (all centered at 0.0 for clean mathematical interpolation)
+    var exposure: Double = 0.0        // -2.0 ... +2.0 EV
+    var brightness: Double = 0.0      // -0.5 ... +0.5
+    var contrast: Double = 0.0        // -1.0 ... +1.0 (maps to CI contrast 1 + contrast * 0.5)
+    var highlights: Double = 0.0      // -1.0 ... +1.0
+    var shadows: Double = 0.0         // -1.0 ... +1.0
+    var whites: Double = 0.0          // -1.0 ... +1.0
+    var blacks: Double = 0.0          // -1.0 ... +1.0
+    var temperature: Double = 0.0     // -1.0 ... +1.0 (cooler blue <-> warmer amber)
+    var tint: Double = 0.0            // -1.0 ... +1.0 (green <-> magenta)
+    var saturation: Double = 0.0      // -1.0 ... +1.0 (-1.0 = full B&W monochrome)
+    var vibrance: Double = 0.0        // -1.0 ... +1.0
+    var sharpness: Double = 0.0       //  0.0 ... +1.0
+    var clarity: Double = 0.0         // -1.0 ... +1.0
+    var softBlur: Double = 0.0        //  0.0 ... +1.0 (Dreamy / glow haze)
+    var grain: Double = 0.0           //  0.0 ... +1.0 (Film grain)
+    var vignette: Double = 0.0        //  0.0 ... +1.0 (Dark corners)
+    var backgroundBlur: Double = 0.0  //  0.0 ... +1.0 (Depth/Portrait bokeh blur)
+
+    // Advanced Color Room
+    var curves: RGBToneCurves = .identity
+    var hsl: HSLSettings = .empty
+    var splitToning: SplitToning = .identity
+    var selectiveColor: SelectiveColorSettings = .identity
+
+    // Monochrome / Sepia stylistic tint flags (interpolated cleanly)
+    var monochromeStrength: Double = 0.0 // 0...1
+    var sepiaStrength: Double = 0.0      // 0...1
+
+    static let identity = ColorFormula()
+
+    var isIdentity: Bool {
+        abs(exposure) < 0.001 &&
+        abs(brightness) < 0.001 &&
+        abs(contrast) < 0.001 &&
+        abs(highlights) < 0.001 &&
+        abs(shadows) < 0.001 &&
+        abs(whites) < 0.001 &&
+        abs(blacks) < 0.001 &&
+        abs(temperature) < 0.001 &&
+        abs(tint) < 0.001 &&
+        abs(saturation) < 0.001 &&
+        abs(vibrance) < 0.001 &&
+        abs(sharpness) < 0.001 &&
+        abs(clarity) < 0.001 &&
+        abs(softBlur) < 0.001 &&
+        abs(grain) < 0.001 &&
+        abs(vignette) < 0.001 &&
+        abs(backgroundBlur) < 0.001 &&
+        abs(monochromeStrength) < 0.001 &&
+        abs(sepiaStrength) < 0.001 &&
+        curves.isIdentity &&
+        hsl.isIdentity &&
+        splitToning.isIdentity &&
+        selectiveColor.isIdentity
+    }
+
+    /// True parameter-level interpolation between 0% (original) and 100% (full recipe).
+    func scaled(by intensity: Double) -> ColorFormula {
+        let t = max(0.0, min(1.0, intensity))
+        if t <= 0.0001 { return .identity }
+        if t >= 0.9999 { return self }
+
+        return ColorFormula(
+            exposure: exposure * t,
+            brightness: brightness * t,
+            contrast: contrast * t,
+            highlights: highlights * t,
+            shadows: shadows * t,
+            whites: whites * t,
+            blacks: blacks * t,
+            temperature: temperature * t,
+            tint: tint * t,
+            saturation: saturation * t,
+            vibrance: vibrance * t,
+            sharpness: sharpness * t,
+            clarity: clarity * t,
+            softBlur: softBlur * t,
+            grain: grain * t,
+            vignette: vignette * t,
+            backgroundBlur: backgroundBlur * t,
+            curves: curves.scaled(by: t),
+            hsl: hsl.scaled(by: t),
+            splitToning: splitToning.scaled(by: t),
+            selectiveColor: selectiveColor.scaled(by: t),
+            monochromeStrength: monochromeStrength * t,
+            sepiaStrength: sepiaStrength * t
+        )
+    }
+
+    /// Combines a scaled preset formula with user's manual overrides non-destructively.
+    func combined(with manual: ColorFormula) -> ColorFormula {
+        ColorFormula(
+            exposure: max(-2.5, min(2.5, exposure + manual.exposure)),
+            brightness: max(-0.6, min(0.6, brightness + manual.brightness)),
+            contrast: max(-1.0, min(1.2, contrast + manual.contrast)),
+            highlights: max(-1.0, min(1.0, highlights + manual.highlights)),
+            shadows: max(-1.0, min(1.0, shadows + manual.shadows)),
+            whites: max(-1.0, min(1.0, whites + manual.whites)),
+            blacks: max(-1.0, min(1.0, blacks + manual.blacks)),
+            temperature: max(-1.0, min(1.0, temperature + manual.temperature)),
+            tint: max(-1.0, min(1.0, tint + manual.tint)),
+            saturation: max(-1.0, min(1.2, saturation + manual.saturation)),
+            vibrance: max(-1.0, min(1.2, vibrance + manual.vibrance)),
+            sharpness: max(0.0, min(1.2, sharpness + manual.sharpness)),
+            clarity: max(-1.0, min(1.2, clarity + manual.clarity)),
+            softBlur: max(0.0, min(1.0, softBlur + manual.softBlur)),
+            grain: max(0.0, min(1.0, grain + manual.grain)),
+            vignette: max(0.0, min(1.0, vignette + manual.vignette)),
+            backgroundBlur: max(0.0, min(1.0, backgroundBlur + manual.backgroundBlur)),
+            curves: curves.combined(with: manual.curves),
+            hsl: hsl.combined(with: manual.hsl),
+            splitToning: splitToning.combined(with: manual.splitToning),
+            selectiveColor: manual.selectiveColor.isIdentity ? selectiveColor : manual.selectiveColor,
+            monochromeStrength: max(0.0, min(1.0, monochromeStrength + manual.monochromeStrength)),
+            sepiaStrength: max(0.0, min(1.0, sepiaStrength + manual.sepiaStrength))
+        )
+    }
+}
+
+// MARK: - Complete Non-Destructive Edit State
+
+struct EditRecipeState: Codable, Equatable, Hashable {
+    var selectedPresetID: String? = nil
+    var presetIntensity: Double = 1.0 // 0.0 ... 1.0
+    var manualFormula: ColorFormula = .identity
+    var transform: CropTransform = .identity
+
+    static let original = EditRecipeState()
+
+    func effectiveFormula(presetFormula: ColorFormula?) -> ColorFormula {
+        let base = presetFormula?.scaled(by: presetIntensity) ?? .identity
+        return base.combined(with: manualFormula)
+    }
+}

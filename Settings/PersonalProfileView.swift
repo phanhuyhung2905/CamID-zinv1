@@ -1,0 +1,484 @@
+import SwiftUI
+import SwiftData
+import AVFoundation
+import Photos
+
+struct PersonalProfileView: View {
+    @ObservedObject var preferences: PreferencesStore
+    @ObservedObject var photoLibrary: PhotoLibraryService
+    let onApplyPresetInEditor: (ColorPreset) -> Void
+    let onOpenSavedProject: (SavedEditProject) -> Void
+
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \CustomColorPreset.createdAt, order: .reverse) private var savedCustomPresets: [CustomColorPreset]
+    @Query private var favoriteEntries: [FavoritePresetEntry]
+    @Query(sort: \SavedEditProject.updatedAt, order: .reverse) private var savedProjects: [SavedEditProject]
+    @Query private var lessonProgress: [LessonProgressEntry]
+
+    @State private var showFavoritesSheet = false
+    @State private var showCustomPresetsSheet = false
+    @State private var showSettingsSheet = false
+    @State private var showAboutSheet = false
+
+    private var customPresets: [ColorPreset] {
+        savedCustomPresets.compactMap { $0.toColorPreset() }
+    }
+
+    private var favoritePresets: [ColorPreset] {
+        let favSet = Set(favoriteEntries.map { $0.presetID })
+        return (PresetLibrary.builtInPresets + customPresets).filter { favSet.contains($0.id) }
+    }
+
+    private var completedLessonsCount: Int {
+        lessonProgress.filter { $0.isCompleted }.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 18) {
+                        // Brand / Personal Header
+                        HStack(spacing: 16) {
+                            BrandAvatarView(size: 68)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("CamID Studio")
+                                    .font(.title2.bold())
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                Text("Nhiếp ảnh trong tầm tay · Ngoại tuyến 100%")
+                                    .font(.caption)
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                                Text("Không cần đăng nhập · Bảo toàn ảnh gốc")
+                                    .font(.caption2)
+                                    .foregroundStyle(CamIDTheme.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(16)
+                        .camIDCard(cornerRadius: 20)
+
+                        // Quick Stats Grid
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            statTile(value: "\(favoritePresets.count)", title: "Bộ màu yêu thích", icon: "heart.fill") {
+                                showFavoritesSheet = true
+                            }
+                            statTile(value: "\(customPresets.count)", title: "Bộ màu cá nhân", icon: "sparkles.rectangle.stack") {
+                                showCustomPresetsSheet = true
+                            }
+                            statTile(value: "\(savedProjects.count)", title: "Dự án đã lưu", icon: "folder.fill") {
+                                if let first = savedProjects.first {
+                                    onOpenSavedProject(first)
+                                }
+                            }
+                            statTile(value: "\(completedLessonsCount)/\(LearningContentData.allLessons.count)", title: "Bài học hoàn thành", icon: "book.fill") {}
+                        }
+
+                        // Menu Rows
+                        VStack(spacing: 0) {
+                            menuRow(icon: "heart.fill", title: "Bộ màu yêu thích", subtitle: "\(favoritePresets.count) bộ màu đã đánh dấu") {
+                                showFavoritesSheet = true
+                            }
+                            Divider().overlay(Color.white.opacity(0.08))
+                            menuRow(icon: "paintpalette.fill", title: "Bộ màu cá nhân", subtitle: "Quản lý công thức màu bạn tự tạo") {
+                                showCustomPresetsSheet = true
+                            }
+                            Divider().overlay(Color.white.opacity(0.08))
+                            menuRow(icon: "gearshape.fill", title: "Cài đặt ứng dụng", subtitle: "Chất lượng xuất ảnh, định dạng, lưới máy ảnh & quyền") {
+                                showSettingsSheet = true
+                            }
+                            Divider().overlay(Color.white.opacity(0.08))
+                            menuRow(icon: "info.circle.fill", title: "Giới thiệu CamID", subtitle: "Phiên bản 1.0 · Công nghệ xử lý ảnh Core Image & Metal") {
+                                showAboutSheet = true
+                            }
+                        }
+                        .camIDCard(cornerRadius: 18)
+
+                        Spacer(minLength: 92)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                }
+            }
+            .navigationBarHidden(true)
+            .sheet(isPresented: $showFavoritesSheet) {
+                FavoritePresetsSheet(
+                    presets: favoritePresets,
+                    onApply: { preset in
+                        showFavoritesSheet = false
+                        onApplyPresetInEditor(preset)
+                    },
+                    onRemoveFavorite: { id in
+                        if let entry = favoriteEntries.first(where: { $0.presetID == id }) {
+                            modelContext.delete(entry)
+                            try? modelContext.save()
+                        }
+                    }
+                )
+            }
+            .sheet(isPresented: $showCustomPresetsSheet) {
+                CustomPresetsSheet(
+                    customEntries: savedCustomPresets,
+                    onApply: { preset in
+                        showCustomPresetsSheet = false
+                        onApplyPresetInEditor(preset)
+                    },
+                    onDelete: { entry in
+                        modelContext.delete(entry)
+                        try? modelContext.save()
+                    }
+                )
+            }
+            .sheet(isPresented: $showSettingsSheet) {
+                CamIDSettingsSheet(preferences: preferences, photoLibrary: photoLibrary)
+            }
+            .sheet(isPresented: $showAboutSheet) {
+                AboutCamIDSheet()
+            }
+        }
+    }
+
+    private func statTile(value: String, title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon)
+                    .foregroundStyle(CamIDTheme.champagneGold)
+                Text(value)
+                    .font(.title2.bold())
+                    .foregroundStyle(CamIDTheme.pureWhite)
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(CamIDTheme.textSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .camIDCard(cornerRadius: 16)
+        }
+    }
+
+    private func menuRow(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .foregroundStyle(CamIDTheme.champagneGold)
+                    .frame(width: 34, height: 34)
+                    .background(CamIDTheme.surfaceGray, in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(CamIDTheme.pureWhite)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(CamIDTheme.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(CamIDTheme.textMuted)
+            }
+            .padding(14)
+        }
+    }
+}
+
+// MARK: - Screen #17: Bộ màu yêu thích
+
+struct FavoritePresetsSheet: View {
+    let presets: [ColorPreset]
+    let onApply: (ColorPreset) -> Void
+    let onRemoveFavorite: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+                if presets.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "heart")
+                            .font(.largeTitle)
+                            .foregroundStyle(CamIDTheme.textMuted)
+                        Text("Bạn chưa đánh dấu bộ màu yêu thích nào")
+                            .font(.subheadline)
+                            .foregroundStyle(CamIDTheme.textSecondary)
+                    }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(presets) { preset in
+                                HStack(spacing: 12) {
+                                    Circle().fill(preset.accentColor).frame(width: 14, height: 14)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(preset.name).font(.subheadline.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                                        Text(preset.category.rawValue).font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Button("Áp dụng") { onApply(preset) }
+                                        .font(.caption.bold())
+                                        .foregroundStyle(CamIDTheme.deepBlack)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(CamIDTheme.champagneGold, in: Capsule())
+                                    Button {
+                                        onRemoveFavorite(preset.id)
+                                    } label: {
+                                        Image(systemName: "heart.slash")
+                                            .foregroundStyle(CamIDTheme.dangerRed)
+                                    }
+                                }
+                                .padding(12)
+                                .camIDCard(cornerRadius: 14)
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .navigationTitle("Bộ màu yêu thích")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { dismiss() }.foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Screen #18: Bộ màu cá nhân
+
+struct CustomPresetsSheet: View {
+    let customEntries: [CustomColorPreset]
+    let onApply: (ColorPreset) -> Void
+    let onDelete: (CustomColorPreset) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+                if customEntries.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "sparkles.rectangle.stack")
+                            .font(.largeTitle)
+                            .foregroundStyle(CamIDTheme.textMuted)
+                        Text("Chưa có bộ màu cá nhân")
+                            .font(.subheadline)
+                            .foregroundStyle(CamIDTheme.textSecondary)
+                        Text("Sau khi chỉnh ảnh ưng ý, bấm Lưu ảnh → Lưu thành bộ màu cá nhân.")
+                            .font(.caption)
+                            .foregroundStyle(CamIDTheme.textMuted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(customEntries) { entry in
+                                if let preset = entry.toColorPreset() {
+                                    HStack(spacing: 12) {
+                                        Circle().fill(preset.accentColor).frame(width: 14, height: 14)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(preset.name).font(.subheadline.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                                            Text(preset.descriptionVN).font(.caption2).foregroundStyle(CamIDTheme.textSecondary).lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Button("Áp dụng") { onApply(preset) }
+                                            .font(.caption.bold())
+                                            .foregroundStyle(CamIDTheme.deepBlack)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(CamIDTheme.champagneGold, in: Capsule())
+                                        Button {
+                                            onDelete(entry)
+                                        } label: {
+                                            Image(systemName: "trash").foregroundStyle(CamIDTheme.dangerRed)
+                                        }
+                                    }
+                                    .padding(12)
+                                    .camIDCard(cornerRadius: 14)
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .navigationTitle("Bộ màu cá nhân")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { dismiss() }.foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Screen #19: Cài đặt
+
+struct CamIDSettingsSheet: View {
+    @ObservedObject var preferences: PreferencesStore
+    @ObservedObject var photoLibrary: PhotoLibraryService
+    @Environment(\.dismiss) private var dismiss
+
+    private var cameraAuthText: String {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return "Đã cấp quyền"
+        case .denied, .restricted: return "Chưa cấp quyền"
+        default: return "Chưa hỏi"
+        }
+    }
+
+    private var photosAuthText: String {
+        switch photoLibrary.authorizationStatus {
+        case .authorized: return "Toàn quyền"
+        case .limited: return "Giới hạn"
+        case .denied, .restricted: return "Từ chối"
+        default: return "Chưa hỏi"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+                Form {
+                    Section("Xuất ảnh chất lượng cao") {
+                        Picker("Định dạng mặc định", selection: $preferences.exportFormat) {
+                            ForEach(ExportImageFormat.allCases) { fmt in
+                                Text(fmt.displayName).tag(fmt)
+                            }
+                        }
+                        VStack(alignment: .leading) {
+                            HStack {
+                                Text("Chất lượng nén")
+                                Spacer()
+                                Text("\(Int((preferences.exportQuality * 100).rounded()))%")
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                            }
+                            Slider(value: $preferences.exportQuality, in: 0.70...1.0, step: 0.02)
+                                .tint(CamIDTheme.champagneGold)
+                        }
+                        Toggle("Luôn giữ nguyên ảnh gốc khi lưu", isOn: $preferences.preserveOriginalAlways)
+                            .tint(CamIDTheme.champagneGold)
+                    }
+                    .listRowBackground(CamIDTheme.surfaceElevated)
+
+                    Section("Máy ảnh & Trải nghiệm") {
+                        Toggle("Mặc định bật Quy tắc 1/3", isOn: $preferences.defaultShowRuleOfThirds)
+                            .tint(CamIDTheme.champagneGold)
+                        Toggle("Mặc định bật Đường chân trời", isOn: $preferences.defaultShowHorizon)
+                            .tint(CamIDTheme.champagneGold)
+                        Toggle("Phản hồi rung tinh tế (Haptic)", isOn: $preferences.hapticFeedbackEnabled)
+                            .tint(CamIDTheme.champagneGold)
+                    }
+                    .listRowBackground(CamIDTheme.surfaceElevated)
+
+                    Section("Quyền truy cập hệ thống") {
+                        HStack {
+                            Text("Quyền Máy ảnh")
+                            Spacer()
+                            Text(cameraAuthText).foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        HStack {
+                            Text("Quyền Thư viện Ảnh")
+                            Spacer()
+                            Text(photosAuthText).foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Button("Mở Cài đặt quyền trên iPhone") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                    }
+                    .listRowBackground(CamIDTheme.surfaceElevated)
+
+                    Section("Giới thiệu lại") {
+                        Button("Xem lại màn hình giới thiệu CamID") {
+                            preferences.hasCompletedOnboarding = false
+                            dismiss()
+                        }
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                    }
+                    .listRowBackground(CamIDTheme.surfaceElevated)
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle("Cài đặt")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Xong") { dismiss() }.foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Screen #20: Giới thiệu ứng dụng
+
+struct AboutCamIDSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                CamIDTheme.charcoalBlack.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 18) {
+                        BrandAvatarView(size: 92)
+                            .padding(.top, 16)
+
+                        VStack(spacing: 4) {
+                            Text("CamID")
+                                .font(.title.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Nhiếp ảnh trong tầm tay")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(CamIDTheme.champagneGold)
+                            Text("Phiên bản 1.0 (zinv1) · SwiftUI · Core Image · Metal")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("CamID là ứng dụng nhiếp ảnh & chỉnh màu cao cấp hoạt động hoàn toàn ngoại tuyến ngay trên iPhone:")
+                                .font(.subheadline)
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            bullet("63 bộ màu độc quyền có công thức riêng biệt theo 10 phong cách.")
+                            bullet("Bộ xử lý Core Image & Metal không phá hủy ảnh gốc, nội suy chính xác cường độ 0–100%.")
+                            bullet("Máy ảnh AVFoundation thông số phần cứng thật (ISO, màn trập, EV, lấy nét, cân bằng trắng).")
+                            bullet("Phòng chỉnh màu nâng cao: Đường cong RGB từng kênh, HSL 8 dải, Chia tông, Chọn lọc màu & Làm mờ hậu cảnh.")
+                            bullet("Phân tích EXIF thực tế, biểu đồ Histogram, Vision & 14 bài học nhiếp ảnh tiếng Việt.")
+                        }
+                        .padding(16)
+                        .camIDCard()
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle("Giới thiệu ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { dismiss() }.foregroundStyle(CamIDTheme.champagneGold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle().fill(CamIDTheme.champagneGold).frame(width: 6, height: 6).padding(.top, 6)
+            Text(text).font(.caption).foregroundStyle(CamIDTheme.textSecondary)
+        }
+    }
+}
