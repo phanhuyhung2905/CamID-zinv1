@@ -614,7 +614,7 @@ enum PresetLibrary {
             badgeHex: "6C757D",
             formula: makeFormula(
                 cont: 0.26, hi: -0.20, sh: 0.14, bl: 0.06,
-                temp: -0.14, sat: -0.52, clar: 0.34, sharp: 0.26, vig: 0.22,
+                temp: -0.14, sat: -0.52, sharp: 0.26, clar: 0.34, vig: 0.22,
                 hsl: [
                     .orange: HSLAdjustment(hue: 0.0, saturation: 0.42, luminance: 0.0),
                     .red: HSLAdjustment(hue: 0.0, saturation: 0.38, luminance: 0.0)

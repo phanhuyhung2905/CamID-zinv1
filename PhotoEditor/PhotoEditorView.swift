@@ -14,7 +14,7 @@ struct PhotoEditorView: View {
 
     @State private var selectedPickerItems: [PhotosPickerItem] = []
     @State private var activeTool: EditorToolTab = .presets
-    @State private var selectedCategoryFilter: CategoryTab = .cinema
+    @State private var selectedCategoryFilter: CategoryTab = .category(.cinema)
     @State private var isComparingBeforeAfter: Bool = false
 
     // Sheets & Modals
