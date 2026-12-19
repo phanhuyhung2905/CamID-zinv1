@@ -38,14 +38,99 @@ struct CameraView: View {
         return ids.compactMap { id in PresetLibrary.builtInPresets.first(where: { $0.id == id }) }
     }()
 
+    private var overlaySyncToken: Int {
+        var h = Hasher()
+        h.combine(camera.liveFilterPreset?.id)
+        h.combine(camera.liveCameraProfile)
+        h.combine(camera.showZebraStripes)
+        h.combine(camera.showFocusPeaking)
+        h.combine(camera.showFalseColorIRE)
+        h.combine(camera.showLiveHistogram)
+        h.combine(camera.handGestureShutterEnabled)
+        h.combine(camera.focusLoupeEnabled)
+        h.combine(camera.framingCoachEnabled)
+        h.combine(camera.spotMeterEnabled)
+        h.combine(camera.preCaptureEnabled)
+        return h.finalize()
+    }
+
     var body: some View {
+        cameraWithLifecycle
+            .photosPicker(isPresented: $showGhostPicker, selection: $ghostPickerItem, matching: .images)
+            .sheet(isPresented: $showGuidesPopover) { compositionAssistantSheet }
+            .sheet(isPresented: $showFilmRollSheet) {
+                DisposableFilmRollSheet(store: filmRollStore, photoLibrary: photoLibrary)
+            }
+            .sheet(isPresented: $camera.showPreCapturePicker) {
+                PreCapturePickerSheet(frames: camera.preCaptureCapturedFrames, photoLibrary: photoLibrary, onEditImage: onEditCapturedData)
+            }
+            .sheet(isPresented: $showDualCamSheet, onDismiss: {
+                camera.checkPermissionAndStart()
+            }) {
+                DualCamSheetView(photoLibrary: photoLibrary)
+            }
+            .sheet(isPresented: $camera.showAutoShootReview) {
+                AutoShootReviewSheet(
+                    shots: camera.autoShootReviewShots,
+                    onConfirmKeep: { kept in camera.confirmAutoShootSelection(keptShots: kept) },
+                    onDiscardAll: { camera.discardAllAutoShootShots() }
+                )
+            }
+    }
+
+    private var cameraWithLifecycle: some View {
+        cameraContentStack
+            .onAppear {
+                guides.ruleOfThirds = preferences.defaultShowRuleOfThirds
+                guides.horizon = preferences.defaultShowHorizon
+                customAutoCountText = "\(camera.autoShootTargetCount)"
+                camera.bind(photoLibrary: photoLibrary)
+                camera.checkPermissionAndStart()
+                volumeShutter.onVolumeShutter = { [weak camera] in
+                    camera?.triggerShutter()
+                }
+                voiceShutter.onTriggerShutter = { [weak camera] in
+                    camera?.captureFeedback = "Đã nghe lệnh giọng nói · Chụp!"
+                    camera?.triggerShutter()
+                }
+                if camera.volumeShutterEnabled { volumeShutter.start() }
+            }
+            .onDisappear {
+                volumeShutter.stop()
+                voiceShutter.stopListening()
+                camera.stopSession()
+            }
+            .onChange(of: overlaySyncToken) { _, _ in
+                camera.syncLiveOverlaySettings()
+            }
+            .onChange(of: ghostPickerItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let d = try? await item.loadTransferable(type: Data.self),
+                       let ui = ImageUtilities.downsample(data: d, maxPixelSize: 1200) {
+                        camera.ghostOverlayImage = ui
+                        camera.captureFeedback = "Đã bật lớp chồng Bóng Ma · Căn khớp góc rồi chụp!"
+                    }
+                    ghostPickerItem = nil
+                }
+            }
+            .onChange(of: camera.volumeShutterEnabled) { _, enabled in
+                if enabled { volumeShutter.start() } else { volumeShutter.stop() }
+            }
+            .onChange(of: camera.isRecordingTimeLapse) { _, rec in
+                if !rec { isTimeLapseBlackout = false }
+            }
+            .onChange(of: camera.clapTriggerEnabled) { _, _ in camera.updateAudioMonitorState() }
+            .onChange(of: camera.selfieRingLight) { _, _ in camera.updateRingLightBrightness() }
+    }
+
+    private var cameraContentStack: some View {
         ZStack {
             CamIDTheme.deepBlack.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
 
-                // Strictly Bounded Viewfinder Container (NEVER expands or jumps layout!)
                 GeometryReader { geo in
                     let vfSize = geo.size
                     ZStack {
@@ -72,7 +157,6 @@ struct CameraView: View {
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Dedicated Stable Feature Strip OUTSIDE viewfinder (zero overlap with Zoom Dial!)
                 cameraFeaturePillStrip
 
                 if showAutoShootConfig {
@@ -89,7 +173,6 @@ struct CameraView: View {
                 bottomShutterBar
             }
 
-            // OLED Power-Saving Blackout Overlay while recording long Time-Lapse
             if isTimeLapseBlackout && camera.isRecordingTimeLapse {
                 Color.black
                     .ignoresSafeArea()
@@ -110,76 +193,6 @@ struct CameraView: View {
                         isTimeLapseBlackout = false
                     }
             }
-        }
-        .onAppear {
-            guides.ruleOfThirds = preferences.defaultShowRuleOfThirds
-            guides.horizon = preferences.defaultShowHorizon
-            customAutoCountText = "\(camera.autoShootTargetCount)"
-            camera.bind(photoLibrary: photoLibrary)
-            camera.checkPermissionAndStart()
-            volumeShutter.onVolumeShutter = { [weak camera] in
-                camera?.triggerShutter()
-            }
-            voiceShutter.onTriggerShutter = { [weak camera] in
-                camera?.captureFeedback = "Đã nghe lệnh giọng nói · Chụp!"
-                camera?.triggerShutter()
-            }
-            if camera.volumeShutterEnabled { volumeShutter.start() }
-        }
-        .onDisappear {
-            volumeShutter.stop()
-            voiceShutter.stopListening()
-            camera.stopSession()
-        }
-        .onChange(of: ghostPickerItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let d = try? await item.loadTransferable(type: Data.self),
-                   let ui = ImageUtilities.downsample(data: d, maxPixelSize: 1200) {
-                    camera.ghostOverlayImage = ui
-                    camera.captureFeedback = "Đã bật lớp chồng Bóng Ma · Căn khớp góc rồi chụp!"
-                }
-                ghostPickerItem = nil
-            }
-        }
-        .onChange(of: camera.volumeShutterEnabled) { _, enabled in
-            if enabled { volumeShutter.start() } else { volumeShutter.stop() }
-        }
-        .onChange(of: camera.isRecordingTimeLapse) { _, rec in
-            if !rec { isTimeLapseBlackout = false }
-        }
-        .onChange(of: camera.liveFilterPreset) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.liveCameraProfile) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.showZebraStripes) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.showFocusPeaking) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.showFalseColorIRE) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.showLiveHistogram) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.handGestureShutterEnabled) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.focusLoupeEnabled) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.framingCoachEnabled) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.spotMeterEnabled) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.preCaptureEnabled) { _, _ in camera.syncLiveOverlaySettings() }
-        .onChange(of: camera.clapTriggerEnabled) { _, _ in camera.updateAudioMonitorState() }
-        .onChange(of: camera.selfieRingLight) { _, _ in camera.updateRingLightBrightness() }
-        .photosPicker(isPresented: $showGhostPicker, selection: $ghostPickerItem, matching: .images)
-        .sheet(isPresented: $showGuidesPopover) { compositionAssistantSheet }
-        .sheet(isPresented: $showFilmRollSheet) {
-            DisposableFilmRollSheet(store: filmRollStore, photoLibrary: photoLibrary)
-        }
-        .sheet(isPresented: $camera.showPreCapturePicker) {
-            PreCapturePickerSheet(frames: camera.preCaptureCapturedFrames, photoLibrary: photoLibrary, onEditImage: onEditCapturedData)
-        }
-        .sheet(isPresented: $showDualCamSheet, onDismiss: {
-            camera.checkPermissionAndStart()
-        }) {
-            DualCamSheetView(photoLibrary: photoLibrary)
-        }
-        .sheet(isPresented: $camera.showAutoShootReview) {
-            AutoShootReviewSheet(
-                shots: camera.autoShootReviewShots,
-                onConfirmKeep: { kept in camera.confirmAutoShootSelection(keptShots: kept) },
-                onDiscardAll: { camera.discardAllAutoShootShots() }
-            )
         }
     }
 
