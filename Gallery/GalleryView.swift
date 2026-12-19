@@ -16,6 +16,9 @@ struct GalleryView: View {
     @State private var searchText: String = ""
     @State private var selectedAlbum: PhotoAlbumSummary? = nil
     @State private var selectedAsset: IdentifiablePHAsset? = nil
+    @State private var showPhotoMap = false
+    @State private var showAICleaner = false
+    @State private var showFeedPlanner = false
 
     enum GallerySection: String, CaseIterable {
         case recents = "Ảnh chụp"
@@ -59,6 +62,35 @@ struct GalleryView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
+
+                    // Pro Gallery Utility Bar (#21 Photo Map, #25 AI Cleaner, #35 Feed Grid Planner)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button { showPhotoMap = true } label: {
+                                Label("Bản đồ kỷ niệm", systemImage: "map.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(CamIDTheme.champagneGold)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(CamIDTheme.surfaceElevated, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.4), lineWidth: 0.8))
+                            }
+                            Button { showAICleaner = true } label: {
+                                Label("AI Dọn ảnh mờ/trùng", systemImage: "sparkles.rectangle.stack")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(CamIDTheme.surfaceElevated, in: Capsule())
+                            }
+                            Button { showFeedPlanner = true } label: {
+                                Label("Lưới Feed 3 cột", systemImage: "square.grid.3x3.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(CamIDTheme.surfaceElevated, in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
 
                     // Section Tabs
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -114,6 +146,15 @@ struct GalleryView: View {
             .navigationBarHidden(true)
             .onAppear {
                 photoLibrary.requestAccessAndLoad()
+            }
+            .sheet(isPresented: $showPhotoMap) {
+                PhotoMapSheet(photoLibrary: photoLibrary, onOpenPhotoInEditor: onOpenPhotoInEditor)
+            }
+            .sheet(isPresented: $showAICleaner) {
+                AIGalleryCleanerSheet(photoLibrary: photoLibrary)
+            }
+            .sheet(isPresented: $showFeedPlanner) {
+                FeedGridPlannerSheet()
             }
             .sheet(item: $selectedAlbum) { album in
                 AlbumDetailSheet(

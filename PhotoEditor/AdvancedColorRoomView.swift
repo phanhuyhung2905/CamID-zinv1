@@ -415,6 +415,10 @@ struct AdvancedColorRoomView: View {
                 }
                 ParameterSliderRow(title: "Nhòe phóng tâm (Zoom Blur)", value: $vm.recipe.manualFormula.zoomBlurAmount, range: 0...1) { vm.commitCurrentState() }
                     .onChange(of: vm.recipe.manualFormula.zoomBlurAmount) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Băng từ VHS 90s / Glitch RGB", value: $vm.recipe.manualFormula.vhsRetroAmount, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.vhsRetroAmount) { _, _ in vm.scheduleRender() }
+                ParameterSliderRow(title: "Phục hồi ảnh cũ mờ ố (Restore)", value: $vm.recipe.manualFormula.photoRestoreAmount, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.photoRestoreAmount) { _, _ in vm.scheduleRender() }
             }
             .padding(12).camIDCard(cornerRadius: 14)
 

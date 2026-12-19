@@ -529,6 +529,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var motionBlurAmount: Double = 0.0
     var motionBlurAngle: Double = 0.0
     var zoomBlurAmount: Double = 0.0
+    var vhsRetroAmount: Double = 0.0
+    var photoRestoreAmount: Double = 0.0
 
     // Local Masking (Subject & Sky Gradient)
     var masking: LocalMaskingSettings = .identity
@@ -583,6 +585,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
         motionBlurAmount: Double = 0.0,
         motionBlurAngle: Double = 0.0,
         zoomBlurAmount: Double = 0.0,
+        vhsRetroAmount: Double = 0.0,
+        photoRestoreAmount: Double = 0.0,
         masking: LocalMaskingSettings = .identity,
         curves: RGBToneCurves = .identity,
         hsl: HSLSettings = .empty,
@@ -628,6 +632,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
         self.motionBlurAmount = motionBlurAmount
         self.motionBlurAngle = motionBlurAngle
         self.zoomBlurAmount = zoomBlurAmount
+        self.vhsRetroAmount = vhsRetroAmount
+        self.photoRestoreAmount = photoRestoreAmount
         self.masking = masking
         self.curves = curves
         self.hsl = hsl
@@ -676,6 +682,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
         motionBlurAmount = try c.decodeIfPresent(Double.self, forKey: .motionBlurAmount) ?? 0
         motionBlurAngle = try c.decodeIfPresent(Double.self, forKey: .motionBlurAngle) ?? 0
         zoomBlurAmount = try c.decodeIfPresent(Double.self, forKey: .zoomBlurAmount) ?? 0
+        vhsRetroAmount = try c.decodeIfPresent(Double.self, forKey: .vhsRetroAmount) ?? 0
+        photoRestoreAmount = try c.decodeIfPresent(Double.self, forKey: .photoRestoreAmount) ?? 0
         masking = try c.decodeIfPresent(LocalMaskingSettings.self, forKey: .masking) ?? .identity
         curves = try c.decodeIfPresent(RGBToneCurves.self, forKey: .curves) ?? .identity
         hsl = try c.decodeIfPresent(HSLSettings.self, forKey: .hsl) ?? .empty
@@ -719,6 +727,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
         (vintageLensStyle == .none || abs(vintageLensIntensity) < 0.001) &&
         abs(motionBlurAmount) < 0.001 &&
         abs(zoomBlurAmount) < 0.001 &&
+        abs(vhsRetroAmount) < 0.001 &&
+        abs(photoRestoreAmount) < 0.001 &&
         masking.isIdentity &&
         abs(monochromeStrength) < 0.001 &&
         abs(sepiaStrength) < 0.001 &&
@@ -772,6 +782,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
             motionBlurAmount: motionBlurAmount * t,
             motionBlurAngle: motionBlurAngle,
             zoomBlurAmount: zoomBlurAmount * t,
+            vhsRetroAmount: vhsRetroAmount * t,
+            photoRestoreAmount: photoRestoreAmount * t,
             masking: masking,
             curves: curves.scaled(by: t),
             hsl: hsl.scaled(by: t),
@@ -822,6 +834,8 @@ struct ColorFormula: Codable, Equatable, Hashable {
             motionBlurAmount: max(0.0, min(1.0, motionBlurAmount + manual.motionBlurAmount)),
             motionBlurAngle: abs(manual.motionBlurAmount) > 0.005 ? manual.motionBlurAngle : motionBlurAngle,
             zoomBlurAmount: max(0.0, min(1.0, zoomBlurAmount + manual.zoomBlurAmount)),
+            vhsRetroAmount: max(0.0, min(1.0, vhsRetroAmount + manual.vhsRetroAmount)),
+            photoRestoreAmount: max(0.0, min(1.0, photoRestoreAmount + manual.photoRestoreAmount)),
             masking: manual.masking.isIdentity ? masking : manual.masking,
             curves: curves.combined(with: manual.curves),
             hsl: hsl.combined(with: manual.hsl),

@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct CameraView: View {
     @ObservedObject var camera: CameraService
@@ -8,12 +9,17 @@ struct CameraView: View {
     let onEditCapturedData: (Data) -> Void
 
     @StateObject private var volumeShutter = VolumeShutterService()
+    @StateObject private var voiceShutter = VoiceShutterService()
+    @ObservedObject private var filmRollStore = DisposableFilmRollStore.shared
     @State private var guides = CompositionGuidesState()
     @State private var showProControls = false
     @State private var showLiveFilterStrip = false
     @State private var showAutoShootConfig = false
     @State private var showGuidesPopover = false
     @State private var showDualCamSheet = false
+    @State private var showFilmRollSheet = false
+    @State private var showGhostPicker = false
+    @State private var ghostPickerItem: PhotosPickerItem? = nil
     @State private var isTimeLapseBlackout = false
     @State private var customAutoCountText: String = "8"
     @State private var floatingShutterPos: CGPoint = CGPoint(x: 0.84, y: 0.68)
@@ -72,6 +78,35 @@ struct CameraView: View {
                                     .strokeBorder(camera.selfieRingLight.color, lineWidth: 26)
                                     .shadow(color: camera.selfieRingLight.color.opacity(0.85), radius: 18)
                                     .allowsHitTesting(false)
+                            }
+
+                            // #28 Ghost Overlay (Before/After Time Match)
+                            if let ghostImg = camera.ghostOverlayImage {
+                                Image(uiImage: ghostImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: vfSize.width, height: vfSize.height)
+                                    .clipped()
+                                    .opacity(camera.ghostOverlayOpacity)
+                                    .allowsHitTesting(false)
+                            }
+
+                            // #18 Clone Photo Left-Half Ghost Guide
+                            if camera.cloneModeEnabled {
+                                ZStack {
+                                    if let leftHalf = camera.cloneFirstHalfImage {
+                                        Image(uiImage: leftHalf)
+                                            .resizable().scaledToFill()
+                                            .frame(width: vfSize.width, height: vfSize.height)
+                                            .clipped()
+                                            .mask(HStack(spacing: 0) { Color.white; Color.clear })
+                                            .opacity(0.65)
+                                    }
+                                    Rectangle()
+                                        .fill(CamIDTheme.champagneGold)
+                                        .frame(width: 1.5, height: vfSize.height)
+                                }
+                                .allowsHitTesting(false)
                             }
 
                             CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
@@ -189,6 +224,44 @@ struct CameraView: View {
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 5)
                                         .background(Color.black.opacity(0.74), in: Capsule())
+                                    }
+
+                                    if camera.showFalseColorIRE {
+                                        HStack(spacing: 4) {
+                                            Circle().fill(Color.purple).frame(width: 6, height: 6)
+                                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                                            Circle().fill(Color.pink).frame(width: 6, height: 6)
+                                            Circle().fill(Color.red).frame(width: 6, height: 6)
+                                            Text("IRE")
+                                        }
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(Color.black.opacity(0.76), in: Capsule())
+                                    }
+
+                                    if voiceShutter.isListening {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "waveform")
+                                            Text("Giọng nói")
+                                        }
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(CamIDTheme.deepBlack)
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(CamIDTheme.champagneGold, in: Capsule())
+                                    }
+
+                                    if filmRollStore.roll.isActive {
+                                        Button { showFilmRollSheet = true } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "film")
+                                                Text("Phim \(filmRollStore.roll.shotFileNames.count)/\(filmRollStore.roll.capacity)")
+                                            }
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(CamIDTheme.deepBlack)
+                                            .padding(.horizontal, 8).padding(.vertical, 4)
+                                            .background(CamIDTheme.champagneGold, in: Capsule())
+                                        }
                                     }
 
                                     if camera.physicalOrientation.isLandscape {
@@ -358,11 +431,27 @@ struct CameraView: View {
             volumeShutter.onVolumeShutter = { [weak camera] in
                 camera?.triggerShutter()
             }
+            voiceShutter.onTriggerShutter = { [weak camera] in
+                camera?.captureFeedback = "Đã nghe lệnh giọng nói · Chụp!"
+                camera?.triggerShutter()
+            }
             if camera.volumeShutterEnabled { volumeShutter.start() }
         }
         .onDisappear {
             volumeShutter.stop()
+            voiceShutter.stopListening()
             camera.stopSession()
+        }
+        .onChange(of: ghostPickerItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let d = try? await item.loadTransferable(type: Data.self),
+                   let ui = ImageUtilities.downsample(data: d, maxPixelSize: 1200) {
+                    camera.ghostOverlayImage = ui
+                    camera.captureFeedback = "Đã bật lớp chồng Bóng Ma · Căn khớp góc rồi chụp!"
+                }
+                ghostPickerItem = nil
+            }
         }
         .onChange(of: camera.volumeShutterEnabled) { _, enabled in
             if enabled { volumeShutter.start() } else { volumeShutter.stop() }
@@ -373,12 +462,21 @@ struct CameraView: View {
         .onChange(of: camera.liveFilterPreset) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showZebraStripes) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showFocusPeaking) { _, _ in camera.syncLiveOverlaySettings() }
+        .onChange(of: camera.showFalseColorIRE) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showLiveHistogram) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.handGestureShutterEnabled) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.focusLoupeEnabled) { _, _ in camera.syncLiveOverlaySettings() }
+        .onChange(of: camera.preCaptureEnabled) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.clapTriggerEnabled) { _, _ in camera.updateAudioMonitorState() }
         .onChange(of: camera.selfieRingLight) { _, _ in camera.updateRingLightBrightness() }
+        .photosPicker(isPresented: $showGhostPicker, selection: $ghostPickerItem, matching: .images)
         .sheet(isPresented: $showGuidesPopover) { compositionAssistantSheet }
+        .sheet(isPresented: $showFilmRollSheet) {
+            DisposableFilmRollSheet(store: filmRollStore, photoLibrary: photoLibrary)
+        }
+        .sheet(isPresented: $camera.showPreCapturePicker) {
+            PreCapturePickerSheet(frames: camera.preCaptureCapturedFrames, photoLibrary: photoLibrary, onEditImage: onEditCapturedData)
+        }
         .sheet(isPresented: $showDualCamSheet, onDismiss: {
             camera.checkPermissionAndStart()
         }) {
@@ -478,6 +576,60 @@ struct CameraView: View {
                     .foregroundStyle(camera.activePoseGuide != .none ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
                     .padding(.horizontal, 11).padding(.vertical, 6)
                     .background(camera.activePoseGuide != .none ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                }
+
+                // Flagship Modes Menu (#37 Crowd Eraser, #38 Pre-Capture, #29 Light Trails, #17 Film Roll, #18 Clone/Mirror, #28 Ghost)
+                Menu {
+                    Button {
+                        camera.crowdEraserEnabled.toggle()
+                        if camera.crowdEraserEnabled { camera.preCaptureEnabled = false; camera.lightPaintingEnabled = false }
+                    } label: {
+                        Label(camera.crowdEraserEnabled ? "✓ Xóa Đám Đông (Đang bật)" : "Xóa Đám Đông Du Lịch", systemImage: "person.2.slash")
+                    }
+                    Button {
+                        camera.preCaptureEnabled.toggle()
+                        if camera.preCaptureEnabled { camera.crowdEraserEnabled = false; camera.lightPaintingEnabled = false }
+                    } label: {
+                        Label(camera.preCaptureEnabled ? "✓ Quay Ngược Thời Gian (15 khung)" : "Quay Ngược Thời Gian (Pre-Capture)", systemImage: "clock.arrow.circlepath")
+                    }
+                    Button {
+                        camera.lightPaintingEnabled.toggle()
+                        if camera.lightPaintingEnabled { camera.crowdEraserEnabled = false; camera.preCaptureEnabled = false }
+                    } label: {
+                        Label(camera.lightPaintingEnabled ? "✓ Vẽ Ánh Sáng / Vệt Sao (Đang bật)" : "Vẽ Ánh Sáng & Vệt Sao Đêm", systemImage: "sparkles")
+                    }
+                    Divider()
+                    Button { showFilmRollSheet = true } label: {
+                        Label(filmRollStore.roll.isActive ? "Cuộn Phim (\(filmRollStore.roll.shotFileNames.count)/\(filmRollStore.roll.capacity)) · Tráng phim" : "Máy Phim Cổ Điển (12/24/36 kiểu)", systemImage: "film.stack")
+                    }
+                    Button {
+                        camera.cloneModeEnabled.toggle()
+                        camera.cloneFirstHalfImage = nil
+                    } label: {
+                        Label(camera.cloneModeEnabled ? "✓ Chụp Nhân Bản 2 Nửa (Đang bật)" : "Chụp Ảnh Nhân Bản (Clone 2 nửa)", systemImage: "person.2.fill")
+                    }
+                    Button { camera.mirrorCamEnabled.toggle() } label: {
+                        Label(camera.mirrorCamEnabled ? "✓ Chụp Phản Chiếu Gương (Đang bật)" : "Chụp Phản Chiếu Gương (Mirror)", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    }
+                    Divider()
+                    if camera.ghostOverlayImage != nil {
+                        Button("Tắt lớp Bóng Ma (Ghost Overlay)", role: .destructive) { camera.ghostOverlayImage = nil }
+                    } else {
+                        Button { showGhostPicker = true } label: {
+                            Label("Chồng Ảnh Bóng Ma (Ngày ấy - Bây giờ)", systemImage: "square.on.square.dashed")
+                        }
+                    }
+                } label: {
+                    let anyFlagship = camera.crowdEraserEnabled || camera.preCaptureEnabled || camera.lightPaintingEnabled || camera.cloneModeEnabled || camera.mirrorCamEnabled || camera.ghostOverlayImage != nil || filmRollStore.roll.isActive
+                    HStack(spacing: 4) {
+                        Image(systemName: "crown.fill")
+                        Text("Flagship")
+                    }
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(anyFlagship ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(anyFlagship ? CamIDTheme.champagneGold : CamIDTheme.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.5), lineWidth: 0.9))
                 }
 
                 // Dual-Cam PiP Button
@@ -959,6 +1111,11 @@ struct CameraView: View {
             case .assist:
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 6) {
+                        Toggle("Chụp bằng Giọng nói TV (\"Chụp đi\")", isOn: Binding(
+                            get: { voiceShutter.isListening },
+                            set: { on in if on { voiceShutter.startListening() } else { voiceShutter.stopListening() } }
+                        ))
+                        Toggle("Bản đồ sáng ARRI/RED (False Color IRE)", isOn: $camera.showFalseColorIRE)
                         Toggle("Chụp bằng Giơ Tay ✋ (Vision)", isOn: $camera.handGestureShutterEnabled)
                         Toggle("Kính lúp lấy nét 3× (Focus Loupe)", isOn: $camera.focusLoupeEnabled)
                         Toggle("Nút chụp nổi di chuyển (1 tay)", isOn: $camera.floatingShutterEnabled)

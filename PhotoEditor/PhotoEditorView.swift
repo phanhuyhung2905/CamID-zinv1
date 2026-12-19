@@ -25,6 +25,7 @@ struct PhotoEditorView: View {
     @State private var showPublishingStudio = false
     @State private var showCreativeStudios = false
     @State private var showAIStudioTools = false
+    @State private var showFlagshipStudios = false
     @State private var showAISuggestionsSheet = false
     @State private var isSpotHealingMode = false
     @State private var projectTitleInput = ""
@@ -155,6 +156,9 @@ struct PhotoEditorView: View {
         .sheet(isPresented: $showAIStudioTools) {
             AIStudioAndToolsSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
         }
+        .sheet(isPresented: $showFlagshipStudios) {
+            FlagshipStudiosSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
+        }
         .sheet(isPresented: $showAISuggestionsSheet) {
             aiAutoMatchSheet
         }
@@ -229,6 +233,32 @@ struct PhotoEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
                             Text("Điện ảnh, Hoài cổ, Trong trẻo, Hàn Quốc, Nhật Bản, Đen trắng...")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(CamIDTheme.textMuted)
+                    }
+                    .padding(14)
+                    .camIDCard(cornerRadius: 18)
+                }
+
+                // Quick Flagship 3D Parallax, AI Relight, Story 9:16, Reels, PDF Book, Sticker & OCR Studio
+                Button {
+                    showFlagshipStudios = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "crown.fill")
+                            .font(.title3)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .frame(width: 44, height: 44)
+                            .background(CamIDTheme.champagneGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phòng Flagship · Ảnh 3D · Đèn AI · Sách PDF · Reel")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Ảnh nổi 3D, Story 9:16, Video trình chiếu nhạc, Sách PDF, Sticker PNG & Đọc chữ OCR")
                                 .font(.caption2)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -655,6 +685,24 @@ struct PhotoEditorView: View {
 
                 utilityPill(icon: "person.and.background.dotted", title: "Tách nền & AI Pro", isActive: false) {
                     showAIStudioTools = true
+                }
+
+                utilityPill(icon: "crown.fill", title: "Flagship 3D · PDF · OCR", isActive: false) {
+                    showFlagshipStudios = true
+                }
+
+                utilityPill(icon: "level.fill", title: "AI Căn Thẳng", isActive: abs(vm.recipe.transform.straightenDegrees) > 0.2) {
+                    guard let src = vm.previewSourceImage else { return }
+                    if let deg = ImageProcessingEngine.shared.detectHorizonStraightenDegrees(for: src) {
+                        vm.pushUndoCheckpoint()
+                        vm.recipe.transform.straightenDegrees = -deg
+                        vm.commitCurrentState()
+                        vm.scheduleRender(immediate: true)
+                        vm.feedbackMessage = String(format: "AI đã xoay thẳng chân trời %.1f°!", -deg)
+                        preferences.triggerHaptic(.medium)
+                    } else {
+                        vm.feedbackMessage = "Đường chân trời đã khá thẳng hoặc chưa rõ góc nghiêng."
+                    }
                 }
 
                 utilityPill(

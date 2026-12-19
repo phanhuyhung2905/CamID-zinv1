@@ -27,6 +27,12 @@ final class PreferencesStore: ObservableObject {
     @Published var stripPrivacyMetadataOnExport: Bool {
         didSet { UserDefaults.standard.set(stripPrivacyMetadataOnExport, forKey: "camid_strip_privacy_exif") }
     }
+    @Published var selectedSkin: CamIDSkin {
+        didSet { UserDefaults.standard.set(selectedSkin.rawValue, forKey: "camid_selected_skin") }
+    }
+    @Published var completedQuestDays: Set<Int> {
+        didSet { UserDefaults.standard.set(Array(completedQuestDays), forKey: "camid_quest_completed_days") }
+    }
 
     // In-app clipboard for Copy / Paste adjustment parameters between photos
     @Published var copiedRecipe: EditRecipeState? = nil
@@ -42,6 +48,17 @@ final class PreferencesStore: ObservableObject {
         self.defaultShowHorizon = ud.object(forKey: "camid_grid_horizon") as? Bool ?? true
         self.hapticFeedbackEnabled = ud.object(forKey: "camid_haptics") as? Bool ?? true
         self.stripPrivacyMetadataOnExport = ud.object(forKey: "camid_strip_privacy_exif") as? Bool ?? false
+        self.selectedSkin = CamIDSkin(rawValue: ud.string(forKey: "camid_selected_skin") ?? "") ?? .champagne
+        let savedQuest = ud.array(forKey: "camid_quest_completed_days") as? [Int] ?? []
+        self.completedQuestDays = Set(savedQuest)
+    }
+
+    func toggleQuestDay(_ day: Int) {
+        if completedQuestDays.contains(day) {
+            completedQuestDays.remove(day)
+        } else {
+            completedQuestDays.insert(day)
+        }
     }
 
     // MARK: - Local Project Image Directory (Non-Destructive Originals)

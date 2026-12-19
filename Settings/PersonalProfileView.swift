@@ -84,6 +84,39 @@ struct PersonalProfileView: View {
                             statTile(value: "\(completedLessonsCount)/\(LearningContentData.allLessons.count)", title: "Bài học hoàn thành", icon: "book.fill") {}
                         }
 
+                        // #26A 4 Luxury Camera Skins Selector
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("GIAO DIỆN SẮC NHẤN MÁY ẢNH (CAMID SKINS)", systemImage: "paintpalette.fill")
+                                .font(.caption.bold()).foregroundStyle(CamIDTheme.champagneGold)
+                            HStack(spacing: 8) {
+                                ForEach(CamIDSkin.allCases) { skin in
+                                    let active = preferences.selectedSkin == skin
+                                    Button {
+                                        preferences.selectedSkin = skin
+                                        preferences.triggerHaptic(.medium)
+                                    } label: {
+                                        VStack(spacing: 5) {
+                                            Circle()
+                                                .fill(skin.accentColor)
+                                                .frame(width: 24, height: 24)
+                                                .overlay(Circle().strokeBorder(.white, lineWidth: active ? 2.2 : 0))
+                                            Text(skin.rawValue)
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(active ? CamIDTheme.champagneGold : CamIDTheme.textSecondary)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(CamIDTheme.deepBlack, in: RoundedRectangle(cornerRadius: 12))
+                                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(active ? skin.accentColor : Color.clear, lineWidth: 1.2))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .camIDCard(cornerRadius: 16)
+
                         // Personal Photography Insights Card
                         VStack(alignment: .leading, spacing: 10) {
                             Label("THỐNG KÊ GU NHIẾP ẢNH CÁ NHÂN", systemImage: "chart.bar.fill")

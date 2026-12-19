@@ -143,6 +143,7 @@ private final class LiveFrameBridge: @unchecked Sendable {
     var activeLivePresetFormula: ColorFormula? = nil
     var activeShowZebra: Bool = false
     var activeShowPeaking: Bool = false
+    var activeShowFalseColor: Bool = false
     var activeShowHistogram: Bool = false
     var activeIsFront: Bool = false
     var activeAIAutoBeautify: Bool = false
@@ -161,6 +162,22 @@ private final class LiveFrameBridge: @unchecked Sendable {
     var capturingNightStack: Bool = false
     var nightStackTargetFrames: Int = 6
     var nightStackFrames: [UIImage] = []
+
+    // #37 Crowd Eraser (9-frame median stack removes moving people/cars)
+    var capturingCrowdEraser: Bool = false
+    var crowdEraserTargetFrames: Int = 9
+    var crowdEraserLastTime: Date = .distantPast
+    var crowdEraserFrames: [UIImage] = []
+
+    // #38 Pre-Capture Time-Travel Ring Buffer (15 frames before shutter!)
+    var activePreCapture: Bool = false
+    var preCaptureLastTime: Date = .distantPast
+    var preCaptureRing: [UIImage] = []
+
+    // #29 Light Painting / Star Trails (CILightenBlendMode)
+    var capturingLightPainting: Bool = false
+    var lightPaintingLastTime: Date = .distantPast
+    var lightPaintingFrames: [UIImage] = []
 
     // Long Exposure
     var capturingLongExp: Bool = false
@@ -258,6 +275,22 @@ final class CameraService: NSObject, ObservableObject {
     @Published var showLiveHistogram: Bool = false
     @Published var showFocusPeaking: Bool = false
     @Published var showZebraStripes: Bool = false
+    @Published var showFalseColorIRE: Bool = false
+
+    // Flagship Camera Modes (#18 Clone/Mirror, #28 Ghost, #29 Light Trails, #37 Crowd Eraser, #38 Pre-Capture)
+    @Published var crowdEraserEnabled: Bool = false
+    @Published private(set) var isCapturingCrowdEraser: Bool = false
+    @Published var preCaptureEnabled: Bool = false
+    @Published var preCaptureCapturedFrames: [UIImage] = []
+    @Published var showPreCapturePicker: Bool = false
+    @Published var lightPaintingEnabled: Bool = false
+    @Published private(set) var isCapturingLightPainting: Bool = false
+    @Published private(set) var lightPaintingFrameCount: Int = 0
+    @Published var cloneModeEnabled: Bool = false
+    @Published var cloneFirstHalfImage: UIImage? = nil
+    @Published var mirrorCamEnabled: Bool = false
+    @Published var ghostOverlayImage: UIImage? = nil
+    @Published var ghostOverlayOpacity: Double = 0.35
     @Published var longExposureSeconds: Int = 0
     @Published private(set) var isRecordingLongExposure: Bool = false
     @Published private(set) var longExposureProgress: Double = 0.0
@@ -347,7 +380,7 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     var needsLiveProcessedOverlay: Bool {
-        effectiveLiveFormula != nil || showZebraStripes || showFocusPeaking
+        effectiveLiveFormula != nil || showZebraStripes || showFocusPeaking || showFalseColorIRE
     }
 
     func bind(photoLibrary: PhotoLibraryService) {
@@ -359,11 +392,14 @@ final class CameraService: NSObject, ObservableObject {
         frameBridge.activeLivePresetFormula = effectiveLiveFormula
         frameBridge.activeShowZebra = showZebraStripes
         frameBridge.activeShowPeaking = showFocusPeaking
+        frameBridge.activeShowFalseColor = showFalseColorIRE
         frameBridge.activeShowHistogram = showLiveHistogram
         frameBridge.activeIsFront = isFrontCamera
         frameBridge.activeAIAutoBeautify = aiAutoBeautifyEnabled
         frameBridge.activeHandGestureShutter = handGestureShutterEnabled
         frameBridge.activeFocusLoupe = focusLoupeEnabled
+        frameBridge.activePreCapture = preCaptureEnabled
+        if !preCaptureEnabled { frameBridge.preCaptureRing = [] }
         frameBridge.activePhysicalOrientation = physicalOrientation
         frameBridge.lock.unlock()
 
@@ -995,11 +1031,15 @@ final class CameraService: NSObject, ObservableObject {
             stopTurboAutoShootEarly()
             return
         }
+        if isCapturingLightPainting {
+            stopAndFinishLightPainting()
+            return
+        }
         if isCountingDown {
             cancelCountdown()
             return
         }
-        if isRecordingLongExposure { return }
+        if isRecordingLongExposure || isCapturingCrowdEraser || isCapturingNightStack { return }
 
         let totalWait = countdownSeconds + (scheduledDelayMinutes * 60)
         if totalWait > 0 {
@@ -1026,7 +1066,13 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func executePhotoPipelineNow() {
-        if longExposureSeconds > 0 {
+        if preCaptureEnabled {
+            popPreCaptureTimeTravelFrames()
+        } else if lightPaintingEnabled {
+            startLightPaintingCapture()
+        } else if crowdEraserEnabled {
+            startCrowdEraserCapture()
+        } else if longExposureSeconds > 0 {
             startHandheldLongExposure(seconds: longExposureSeconds)
         } else if autoShootEnabled {
             startTurboAutoShootSession()
@@ -1036,6 +1082,105 @@ final class CameraService: NSObject, ObservableObject {
             fireHDR3FrameBracketShot()
         } else {
             executeCapture(burstCount: isBurstModeEnabled ? 5 : 1)
+        }
+    }
+
+    // MARK: - #38 Pre-Capture Time-Travel Pop
+
+    private func popPreCaptureTimeTravelFrames() {
+        frameBridge.lock.lock()
+        let buffered = frameBridge.preCaptureRing
+        frameBridge.lock.unlock()
+        guard !buffered.isEmpty else {
+            captureFeedback = "Đang nạp bộ đệm Quay ngược thời gian (chờ 1 giây)..."
+            return
+        }
+        preCaptureCapturedFrames = buffered
+        showPreCapturePicker = true
+    }
+
+    // MARK: - #37 Crowd Eraser Capture (9-Frame Median Stack)
+
+    private func startCrowdEraserCapture() {
+        guard isSessionRunning, !isCapturingCrowdEraser else { return }
+        isCapturingCrowdEraser = true
+        isCapturing = true
+        captureFeedback = "Xóa Đám Đông · Giữ yên máy 3 giây..."
+        frameBridge.lock.lock()
+        frameBridge.crowdEraserFrames = []
+        frameBridge.crowdEraserTargetFrames = 9
+        frameBridge.crowdEraserLastTime = .distantPast
+        frameBridge.capturingCrowdEraser = true
+        frameBridge.lock.unlock()
+    }
+
+    private func finishCrowdEraser(frames: [UIImage]) {
+        let library = photoLibrary
+        captureFeedback = "Đang lọc Median xóa sạch người & xe di chuyển..."
+        Task.detached(priority: .userInitiated) {
+            guard let clean = CrowdEraserProcessor.eraseMovingCrowds(frames: frames) else {
+                await MainActor.run { [weak self] in
+                    self?.isCapturingCrowdEraser = false; self?.isCapturing = false
+                }
+                return
+            }
+            let data = clean.jpegData(compressionQuality: 0.95)
+            await MainActor.run { [weak self] in
+                self?.isCapturingCrowdEraser = false; self?.isCapturing = false
+                self?.lastCapturedImage = clean; self?.lastCapturedData = data
+            }
+            if let data, let library {
+                let res = await library.saveNewPhotoData(data)
+                await MainActor.run { [weak self] in
+                    if case .success = res { self?.captureFeedback = "Đã xóa sạch đám đông di chuyển & lưu vào Thư viện!" }
+                }
+            }
+        }
+    }
+
+    // MARK: - #29 Light Painting / Star Trails
+
+    private func startLightPaintingCapture() {
+        guard isSessionRunning, !isCapturingLightPainting else { return }
+        isCapturingLightPainting = true
+        isCapturing = true
+        lightPaintingFrameCount = 0
+        captureFeedback = "Đang vẽ vệt sáng / sao đêm · Bấm chụp lần nữa để dừng"
+        frameBridge.lock.lock()
+        frameBridge.lightPaintingFrames = []
+        frameBridge.lightPaintingLastTime = .distantPast
+        frameBridge.capturingLightPainting = true
+        frameBridge.lock.unlock()
+    }
+
+    private func stopAndFinishLightPainting() {
+        guard isCapturingLightPainting else { return }
+        isCapturingLightPainting = false
+        frameBridge.lock.lock()
+        frameBridge.capturingLightPainting = false
+        let frames = frameBridge.lightPaintingFrames
+        frameBridge.lightPaintingFrames = []
+        frameBridge.lock.unlock()
+
+        let library = photoLibrary
+        guard !frames.isEmpty else { isCapturing = false; return }
+        captureFeedback = "Đang tổng hợp vệt sáng từ \(frames.count) khung hình..."
+        Task.detached(priority: .userInitiated) {
+            guard let merged = LightPaintingProcessor.mergeLightTrails(frames: frames) else {
+                await MainActor.run { [weak self] in self?.isCapturing = false }
+                return
+            }
+            let data = merged.jpegData(compressionQuality: 0.95)
+            await MainActor.run { [weak self] in
+                self?.isCapturing = false
+                self?.lastCapturedImage = merged; self?.lastCapturedData = data
+            }
+            if let data, let library {
+                let res = await library.saveNewPhotoData(data)
+                await MainActor.run { [weak self] in
+                    if case .success = res { self?.captureFeedback = "Đã lưu ảnh Vẽ Ánh Sáng / Vệt Sao vào Thư viện!" }
+                }
+            }
         }
     }
 
@@ -1431,10 +1576,14 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         let isLongExp = bridge.capturingLongExp
         let isTurbo = bridge.turboAutoShooting
         let isNightStack = bridge.capturingNightStack
+        let isCrowd = bridge.capturingCrowdEraser
+        let isLightPaint = bridge.capturingLightPainting
+        let isPreCap = bridge.activePreCapture
         let isTL = bridge.recordingTimeLapse
         let livePreset = bridge.activeLivePresetFormula
         let zebra = bridge.activeShowZebra
         let peaking = bridge.activeShowPeaking
+        let falseColor = bridge.activeShowFalseColor
         let showHist = bridge.activeShowHistogram
         let front = bridge.activeIsFront
         let physOrient = bridge.activePhysicalOrientation
@@ -1444,6 +1593,67 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         let wantLoupe = bridge.activeFocusLoupe
         bridge.frameCounter += 1
         let fc = bridge.frameCounter
+
+        // 0A. #37 Crowd Eraser Frame Collector (every 0.32s)
+        if isCrowd && now.timeIntervalSince(bridge.crowdEraserLastTime) >= 0.32 {
+            bridge.crowdEraserLastTime = now
+            let target = bridge.crowdEraserTargetFrames
+            bridge.lock.unlock()
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = ImageUtilities.downscale(UIImage(cgImage: cg, scale: 1.0, orientation: .up), maxDimension: 1280)
+                bridge.lock.lock()
+                if bridge.capturingCrowdEraser {
+                    bridge.crowdEraserFrames.append(ui)
+                    let cur = bridge.crowdEraserFrames.count
+                    if cur >= target {
+                        let all = bridge.crowdEraserFrames
+                        bridge.crowdEraserFrames = []
+                        bridge.capturingCrowdEraser = false
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.finishCrowdEraser(frames: all) }
+                        return
+                    } else {
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.captureFeedback = "Xóa Đám Đông: \(cur)/\(target)..." }
+                        return
+                    }
+                } else { bridge.lock.unlock() }
+            }
+            return
+        }
+
+        // 0B. #29 Light Painting / Star Trails Collector (every 0.16s, max 45 frames)
+        if isLightPaint && now.timeIntervalSince(bridge.lightPaintingLastTime) >= 0.16 {
+            bridge.lightPaintingLastTime = now
+            bridge.lock.unlock()
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = ImageUtilities.downscale(UIImage(cgImage: cg, scale: 1.0, orientation: .up), maxDimension: 1440)
+                bridge.lock.lock()
+                if bridge.capturingLightPainting {
+                    bridge.lightPaintingFrames.append(ui)
+                    let cur = bridge.lightPaintingFrames.count
+                    if cur >= 45 {
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in self?.stopAndFinishLightPainting() }
+                        return
+                    } else {
+                        bridge.lock.unlock()
+                        Task { @MainActor [weak self] in
+                            self?.lightPaintingFrameCount = cur
+                            self?.captureFeedback = "Vẽ Ánh Sáng: \(cur) khung · Bấm chụp để hoàn tất"
+                        }
+                        return
+                    }
+                } else { bridge.lock.unlock() }
+            }
+            return
+        }
+
+        // 0C. #38 Pre-Capture Time-Travel Continuous Ring Buffer (15 frames @ 0.10s)
+        let shouldBufferPreCap = isPreCap && now.timeIntervalSince(bridge.preCaptureLastTime) >= 0.10
+        if shouldBufferPreCap { bridge.preCaptureLastTime = now }
 
         // 0. Night Stack Pro 6-Frame Burst Collector (Honors Landscape Orientation!)
         if isNightStack && fc % 2 == 0 {
@@ -1571,11 +1781,27 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
             bridge.lastHandCheckTime = now
         }
 
-        let needFrameRender = (livePreset != nil || zebra || peaking)
+        let needFrameRender = (livePreset != nil || zebra || peaking || falseColor)
         let shouldProcessFrame = (needFrameRender || (showHist && fc % 6 == 0)) && !bridge.isProcessingFrame
         if shouldProcessFrame { bridge.isProcessingFrame = true }
         let shouldGrabLoupe = wantLoupe && (fc % 3 == 0)
         bridge.lock.unlock()
+
+        // 3A. Push frame into Pre-Capture Ring Buffer (non-blocking)
+        if shouldBufferPreCap {
+            let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(physOrient.cgOrientation(isFront: front))
+            if let cg = ImageProcessingEngine.shared.ciContext.createCGImage(ci, from: ci.extent) {
+                let ui = ImageUtilities.downscale(UIImage(cgImage: cg, scale: 1.0, orientation: .up), maxDimension: 1080)
+                bridge.lock.lock()
+                if bridge.activePreCapture {
+                    bridge.preCaptureRing.append(ui)
+                    if bridge.preCaptureRing.count > 15 {
+                        bridge.preCaptureRing.removeFirst(bridge.preCaptureRing.count - 15)
+                    }
+                }
+                bridge.lock.unlock()
+            }
+        }
 
         // 3B. 3x Focus Loupe Center Crop
         if shouldGrabLoupe {
@@ -1672,6 +1898,7 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
                 livePreset: livePreset,
                 showZebra: zebra,
                 showFocusPeaking: peaking,
+                showFalseColor: falseColor,
                 computeHistogram: shouldComputeHist
             )
             bridge.lock.lock(); bridge.isProcessingFrame = false; bridge.lock.unlock()
@@ -1755,19 +1982,57 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
                 return
             }
 
-            // Standard / Burst / Document Scan High-Res Capture
+            // Standard / Burst / Film Roll / Clone / Mirror / Document Scan High-Res Capture
             if let rawData {
+                // #17 Disposable Film Roll Unrevealed Shot
+                let filmStore = DisposableFilmRollStore.shared
+                if filmStore.roll.isActive && !self.documentScanEnabled && !self.cloneModeEnabled {
+                    let count = filmStore.recordUnrevealedShot(imageData: rawData)
+                    let cap = filmStore.roll.capacity
+                    self.captureFeedback = count >= cap
+                        ? "Đã chụp đủ cuộn \(count)/\(cap)! Mở Máy Phim để Tráng phim ngay!"
+                        : "Cuộn phim \(filmStore.roll.stock.rawValue): \(count)/\(cap) kiểu (đã giấu kín)"
+                    self.isCapturing = false
+                    return
+                }
+
+                // #18 Clone Photo 2-Half Capture
+                if self.cloneModeEnabled, let capturedUI = UIImage(data: rawData) {
+                    if let firstHalf = self.cloneFirstHalfImage {
+                        self.cloneFirstHalfImage = nil
+                        let merged = await Task.detached(priority: .userInitiated) {
+                            CloneMirrorComposer.mergeClone(leftHalfShot: firstHalf, rightHalfShot: capturedUI)
+                        }.value
+                        if let merged, let data = merged.jpegData(compressionQuality: 0.95) {
+                            self.lastCapturedData = data
+                            self.lastCapturedImage = merged
+                            if let library = self.photoLibrary, case .success = await library.saveNewPhotoData(data) {
+                                self.captureFeedback = "Đã ghép xong Ảnh Nhân Bản (2 bạn trong 1 khung)!"
+                            }
+                        }
+                    } else {
+                        self.cloneFirstHalfImage = ImageUtilities.normalizedOrientation(capturedUI)
+                        self.captureFeedback = "Đã chụp nửa TRÁI! Giờ hãy di chuyển sang nửa PHẢI rồi bấm chụp!"
+                    }
+                    self.isCapturing = false
+                    return
+                }
+
                 var finalData = rawData
                 let liveFormula = self.effectiveLiveFormula
                 let cropRatio = self.aspectMask.cropRatio
                 let wantDocScan = self.documentScanEnabled
+                let wantMirror = self.mirrorCamEnabled
 
-                if liveFormula != nil || cropRatio != nil || wantDocScan {
+                if liveFormula != nil || cropRatio != nil || wantDocScan || wantMirror {
                     let processed: Data? = await Task.detached(priority: .userInitiated) {
                         guard var fullUI = UIImage(data: rawData) else { return nil }
                         if wantDocScan {
                             fullUI = DocumentScanProcessor.scanAndFlatten(fullUI)
                         } else {
+                            if wantMirror {
+                                fullUI = CloneMirrorComposer.createMirrorSymmetry(from: fullUI, vertical: false)
+                            }
                             if let r = cropRatio { fullUI = ImageProcessingEngine.shared.cropImage(fullUI, toAspectRatio: r) }
                             if let f = liveFormula, !f.isIdentity {
                                 fullUI = ImageProcessingEngine.shared.render(sourceImage: fullUI, formula: f, transform: .identity, applyTransform: false)

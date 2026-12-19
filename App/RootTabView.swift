@@ -36,6 +36,7 @@ struct RootTabView: View {
                     )
                 case .discover:
                     LearningHubView(
+                        preferences: preferences,
                         onSelectPresetForEditing: { preset in
                             editorVM.selectPreset(preset)
                             withAnimation(.easeInOut(duration: 0.2)) { selectedTab = .editor }
@@ -83,6 +84,7 @@ struct RootTabView: View {
         }
         .background(CamIDTheme.deepBlack.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .id(preferences.selectedSkin.rawValue)
     }
 
     private var bottomNavigationBar: some View {

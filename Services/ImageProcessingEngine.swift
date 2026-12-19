@@ -123,6 +123,7 @@ final class ImageProcessingEngine: @unchecked Sendable {
         livePreset: ColorFormula?,
         showZebra: Bool,
         showFocusPeaking: Bool,
+        showFalseColor: Bool = false,
         computeHistogram: Bool
     ) -> (image: UIImage?, histogram: RGBHistogramData?) {
         var ci = CIImage(cvPixelBuffer: pixelBuffer)
@@ -154,11 +155,15 @@ final class ImageProcessingEngine: @unchecked Sendable {
             hist = computeFastHistogram(from: hCG)
         }
 
-        if showZebra {
-            ci = overlayZebraStripes(on: ci, extent: extent)
-        }
-        if showFocusPeaking {
-            ci = overlayFocusPeaking(on: ci, extent: extent)
+        if showFalseColor {
+            ci = applyCinemaFalseColorIRE(to: ci, extent: extent)
+        } else {
+            if showZebra {
+                ci = overlayZebraStripes(on: ci, extent: extent)
+            }
+            if showFocusPeaking {
+                ci = overlayFocusPeaking(on: ci, extent: extent)
+            }
         }
 
         guard let outCG = ciContext.createCGImage(ci, from: extent) else {
@@ -556,6 +561,12 @@ final class ImageProcessingEngine: @unchecked Sendable {
             zb.amount = Float(formula.zoomBlurAmount * 24.0)
             if let out = zb.outputImage?.cropped(to: workingExtent) { image = out }
         }
+        if formula.photoRestoreAmount > 0.005 {
+            image = applyRetroPhotoRestorer(to: image, extent: workingExtent, amount: formula.photoRestoreAmount)
+        }
+        if formula.vhsRetroAmount > 0.005 {
+            image = applyVHSGlitchRetro(to: image, extent: workingExtent, amount: formula.vhsRetroAmount)
+        }
 
         // 16. Halation, Light Leak, Artistic Texture Overlay (Bokeh/Sun/Rain)
         if formula.halation > 0.005 {
@@ -678,6 +689,137 @@ final class ImageProcessingEngine: @unchecked Sendable {
             if let v = vig.outputImage?.cropped(to: extent) { out = v }
             return out
         }
+    }
+
+    // MARK: - #34 Retro Photo Restorer (Denoise + Faded Contrast Recovery + Micro-Sharpen)
+
+    private func applyRetroPhotoRestorer(to image: CIImage, extent: CGRect, amount: Double) -> CIImage {
+        let amt = max(0.0, min(1.0, amount))
+        var out = image
+        let nr = CIFilter.noiseReduction()
+        nr.inputImage = out
+        nr.noiseLevel = Float(0.018 + amt * 0.045)
+        nr.sharpness = Float(0.45 + amt * 0.45)
+        if let clean = nr.outputImage?.cropped(to: extent) { out = clean }
+
+        // Recover faded blacks & washed highlights
+        let restoreCurve = ToneCurvePoints(
+            p0: 0.0,
+            p1: max(0.14, 0.25 - amt * 0.08),
+            p2: 0.50,
+            p3: min(0.84, 0.75 + amt * 0.06),
+            p4: 1.0
+        )
+        out = applyToneCurve(out, points: restoreCurve)
+
+        let cc = CIFilter.colorControls()
+        cc.inputImage = out
+        cc.contrast = Float(1.0 + amt * 0.18)
+        cc.saturation = Float(1.0 + amt * 0.22)
+        if let boosted = cc.outputImage?.cropped(to: extent) { out = boosted }
+
+        let sharp = CIFilter.unsharpMask()
+        sharp.inputImage = out
+        sharp.radius = 2.4
+        sharp.intensity = Float(amt * 0.85)
+        return sharp.outputImage?.cropped(to: extent) ?? out
+    }
+
+    // MARK: - #33 VHS 90s / Glitch RGB Chromatic Aberration & CRT Scanlines
+
+    private func applyVHSGlitchRetro(to image: CIImage, extent: CGRect, amount: Double) -> CIImage {
+        let amt = max(0.0, min(1.0, amount))
+        let shift = CGFloat(max(2.0, min(extent.width, extent.height) * 0.011 * amt))
+
+        // RGB Chromatic Aberration split
+        let rCh = isolateChannel(image.transformed(by: CGAffineTransform(translationX: shift, y: 0)), r: 1, g: 0, b: 0)
+        let gCh = isolateChannel(image, r: 0, g: 1, b: 0)
+        let bCh = isolateChannel(image.transformed(by: CGAffineTransform(translationX: -shift, y: 0)), r: 0, g: 0, b: 1)
+
+        let rg = CIFilter.additionCompositing()
+        rg.inputImage = rCh
+        rg.backgroundImage = gCh
+        let rgb = CIFilter.additionCompositing()
+        rgb.inputImage = bCh
+        rgb.backgroundImage = rg.outputImage ?? image
+        var out = rgb.outputImage?.cropped(to: extent) ?? image
+
+        // Retro CRT horizontal scanlines
+        let stripes = CIFilter.stripesGenerator()
+        stripes.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(0.28 * amt))
+        stripes.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.0)
+        stripes.width = Float(max(2.0, extent.height / 240.0))
+        if let lines = stripes.outputImage?.transformed(by: CGAffineTransform(rotationAngle: .pi / 2.0)).cropped(to: extent) {
+            let over = CIFilter.sourceOverCompositing()
+            over.inputImage = lines
+            over.backgroundImage = out
+            if let scanned = over.outputImage?.cropped(to: extent) { out = scanned }
+        }
+
+        // Subtle VHS color bleed & tape grain
+        let grain = applyFilmGrain(to: out, extent: extent, amount: amt * 0.55)
+        return grain.cropped(to: extent)
+    }
+
+    // MARK: - #40 Cinema ARRI / RED False Color IRE Exposure Map (Real-time GPU LUT)
+
+    private lazy var falseColorCubeData: Data? = {
+        let dim = 16
+        var cube = [Float](repeating: 0, count: dim * dim * dim * 4)
+        var i = 0
+        for b in 0..<dim {
+            let bf = Float(b) / Float(dim - 1)
+            for g in 0..<dim {
+                let gf = Float(g) / Float(dim - 1)
+                for r in 0..<dim {
+                    let rf = Float(r) / Float(dim - 1)
+                    let ire = (0.2126 * rf + 0.7152 * gf + 0.0722 * bf) * 100.0
+                    let rgb: (Float, Float, Float)
+                    if ire < 5.0 {
+                        rgb = (0.45, 0.08, 0.85) // Crushed blacks -> Deep Violet
+                    } else if ire < 18.0 {
+                        rgb = (0.12, 0.35, 0.92) // Deep shadows -> Cobalt Blue
+                    } else if ire < 42.0 {
+                        rgb = (ire / 100.0, ire / 100.0, ire / 100.0) // Neutral gray
+                    } else if ire < 54.0 {
+                        rgb = (0.16, 0.82, 0.32) // Middle gray 45-52 IRE -> ARRI Green
+                    } else if ire < 66.0 {
+                        rgb = (0.96, 0.55, 0.72) // Ideal Skin Tone 55-65 IRE -> Cinema Pink
+                    } else if ire < 84.0 {
+                        rgb = (ire / 100.0, ire / 100.0, ire / 100.0) // Bright neutral
+                    } else if ire < 94.0 {
+                        rgb = (0.98, 0.84, 0.14) // Near highlight clip -> Warning Yellow
+                    } else {
+                        rgb = (0.95, 0.12, 0.12) // Clipped highlights -> Pure Red
+                    }
+                    cube[i] = rgb.0; cube[i + 1] = rgb.1; cube[i + 2] = rgb.2; cube[i + 3] = 1.0
+                    i += 4
+                }
+            }
+        }
+        return Data(bytes: cube, count: cube.count * MemoryLayout<Float>.size)
+    }()
+
+    private func applyCinemaFalseColorIRE(to image: CIImage, extent: CGRect) -> CIImage {
+        guard let data = falseColorCubeData else { return image }
+        let cube = CIFilter.colorCubeWithColorSpace()
+        cube.inputImage = image
+        cube.cubeDimension = 16
+        cube.cubeData = data
+        cube.colorSpace = srgbColorSpace
+        return cube.outputImage?.cropped(to: extent) ?? image
+    }
+
+    // MARK: - #20 Vision AI Horizon Auto-Straighten Angle Detector
+
+    func detectHorizonStraightenDegrees(for image: UIImage) -> Double? {
+        let norm = ImageUtilities.normalizedOrientation(image)
+        guard let cg = norm.cgImage else { return nil }
+        let req = VNDetectHorizonRequest()
+        try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        guard let obs = req.results?.first, obs.confidence > 0.25 else { return nil }
+        let deg = Double(obs.angle) * 180.0 / .pi
+        return max(-25.0, min(25.0, deg))
     }
 
     // MARK: - Perspective Correction (Architecture Straighten)

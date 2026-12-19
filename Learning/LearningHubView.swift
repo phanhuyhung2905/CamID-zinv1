@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct LearningHubView: View {
+    @ObservedObject var preferences: PreferencesStore
     let onSelectPresetForEditing: (ColorPreset) -> Void
     let onOpenEditor: () -> Void
     let onOpenCamera: () -> Void
@@ -13,6 +14,9 @@ struct LearningHubView: View {
 
     @State private var selectedLesson: LearningLesson? = nil
     @State private var showPresetBrowser = false
+    @State private var showDOFCalculator = false
+    @State private var showPhotoQuest = false
+    @State private var goldenAlertFeedback: String? = nil
     @StateObject private var goldenHourService = GoldenHourService()
 
     private var completedLessonIDs: Set<Int> {
@@ -36,6 +40,35 @@ struct LearningHubView: View {
                         quickLaunchRow
 
                         goldenHourCard
+
+                        // Field Pro Tools (#31 DOF Calculator & #36 30-Day Photo Quest)
+                        HStack(spacing: 12) {
+                            Button { showDOFCalculator = true } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "scope")
+                                        .font(.title3).foregroundStyle(CamIDTheme.champagneGold)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Tính Vùng Nét").font(.subheadline.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                                        Text("DOF · Siêu nét").font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(13).camIDCard(cornerRadius: 16)
+                            }
+
+                            Button { showPhotoQuest = true } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "flame.fill")
+                                        .font(.title3).foregroundStyle(CamIDTheme.champagneGold)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Thử Thách 30 Ngày").font(.subheadline.bold()).foregroundStyle(CamIDTheme.pureWhite)
+                                        Text("\(preferences.completedQuestDays.count)/30 hoàn thành").font(.caption2).foregroundStyle(CamIDTheme.textSecondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(13).camIDCard(cornerRadius: 16)
+                            }
+                        }
 
                         featuredPresetsSection
 
@@ -72,6 +105,12 @@ struct LearningHubView: View {
                         onSelectPresetForEditing(preset)
                     }
                 )
+            }
+            .sheet(isPresented: $showDOFCalculator) {
+                DOFHyperfocalCalculatorSheet()
+            }
+            .sheet(isPresented: $showPhotoQuest) {
+                ThirtyDayPhotoQuestSheet(preferences: preferences, onOpenCamera: onOpenCamera)
             }
         }
     }
@@ -214,6 +253,28 @@ struct LearningHubView: View {
                 Text(err)
                     .font(.caption2)
                     .foregroundStyle(CamIDTheme.dangerRed)
+            }
+
+            // #26B Local Golden Hour Notification Button
+            HStack {
+                Button {
+                    Task {
+                        goldenAlertFeedback = await GoldenHourNotificationScheduler.scheduleReminder(for: s)
+                    }
+                } label: {
+                    Label("Nhắc trước 20 phút khi tới Giờ Vàng", systemImage: "bell.badge.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(CamIDTheme.deepBlack, in: Capsule())
+                        .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.4), lineWidth: 0.8))
+                }
+                Spacer()
+            }
+            if let alertFb = goldenAlertFeedback {
+                Text(alertFb)
+                    .font(.caption2.bold())
+                    .foregroundStyle(CamIDTheme.champagneGold)
             }
 
             // Quick Vietnam City Picker

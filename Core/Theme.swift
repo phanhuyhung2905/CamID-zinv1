@@ -1,12 +1,47 @@
 import SwiftUI
 
+enum CamIDSkin: String, CaseIterable, Identifiable {
+    case champagne = "Vàng Champagne"
+    case leicaRed = "Đỏ Leica M"
+    case titanSilver = "Bạc Titan"
+    case fujiEmerald = "Xanh Lục Fuji"
+
+    var id: String { rawValue }
+
+    var accentHex: String {
+        switch self {
+        case .champagne: return "D6B779"
+        case .leicaRed: return "E04F45"
+        case .titanSilver: return "CBD5E1"
+        case .fujiEmerald: return "34C78A"
+        }
+    }
+
+    var darkAccentHex: String {
+        switch self {
+        case .champagne: return "A88B52"
+        case .leicaRed: return "B1362E"
+        case .titanSilver: return "94A3B8"
+        case .fujiEmerald: return "229968"
+        }
+    }
+
+    var accentColor: Color { Color(hex: accentHex) }
+    var darkAccentColor: Color { Color(hex: darkAccentHex) }
+
+    static var active: CamIDSkin {
+        let raw = UserDefaults.standard.string(forKey: "camid_selected_skin") ?? ""
+        return CamIDSkin(rawValue: raw) ?? .champagne
+    }
+}
+
 enum CamIDTheme {
-    // Exact CamID Master Palette
+    // Exact CamID Master Palette (Accent adapts live to selected CamID Skin!)
     static let charcoalBlack = Color(hex: "101114")   // Đen than
     static let deepBlack = Color(hex: "08090B")       // Đen sâu
     static let pureWhite = Color(hex: "F5F5F5")       // Trắng
-    static let champagneGold = Color(hex: "D6B779")   // Vàng champagne
-    static let champagneDark = Color(hex: "A88B52")   // Vàng trầm
+    static var champagneGold: Color { CamIDSkin.active.accentColor }
+    static var champagneDark: Color { CamIDSkin.active.darkAccentColor }
     static let surfaceGray = Color(hex: "24262B")     // Xám giao diện
     static let surfaceElevated = Color(hex: "1A1C21") // Bề mặt nổi
     static let subtleBorder = Color.white.opacity(0.10)
