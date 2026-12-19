@@ -50,359 +50,9 @@ struct CameraView: View {
                     let vfSize = geo.size
                     ZStack {
                         if camera.authorizationStatus == .authorized {
-                            CameraPreviewRepresentable(session: camera.session) { devPt, viewPt in
-                                camera.focusAndExpose(at: devPt, viewPoint: viewPt, lock: camera.isAEAFlocked)
-                                preferences.triggerHaptic(.light)
-                            }
-                            .frame(width: vfSize.width, height: vfSize.height)
-
-                            // Strictly constrained crisp 1440px live GPU overlay (cannot deform layout!)
-                            if camera.needsLiveProcessedOverlay, let liveImg = camera.liveProcessedFrame {
-                                Image(uiImage: liveImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: vfSize.width, height: vfSize.height)
-                                    .clipped()
-                                    .allowsHitTesting(false)
-                            }
-
-                            // Cinema Aspect Ratio Mask
-                            if camera.captureMode == .photo, let ratio = camera.aspectMask.cropRatio {
-                                cinemaAspectMaskOverlay(targetRatio: ratio, in: vfSize)
-                                    .allowsHitTesting(false)
-                            }
-
-                            // Soft Ring Light for Front Camera Selfie Night Mode
-                            if camera.isFrontCamera && camera.selfieRingLight != .off {
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .strokeBorder(camera.selfieRingLight.color, lineWidth: 26)
-                                    .shadow(color: camera.selfieRingLight.color.opacity(0.85), radius: 18)
-                                    .allowsHitTesting(false)
-                            }
-
-                            // #28 Ghost Overlay (Before/After Time Match)
-                            if let ghostImg = camera.ghostOverlayImage {
-                                Image(uiImage: ghostImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: vfSize.width, height: vfSize.height)
-                                    .clipped()
-                                    .opacity(camera.ghostOverlayOpacity)
-                                    .allowsHitTesting(false)
-                            }
-
-                            // #18 Clone Photo Left-Half Ghost Guide
-                            if camera.cloneModeEnabled {
-                                ZStack {
-                                    if let leftHalf = camera.cloneFirstHalfImage {
-                                        Image(uiImage: leftHalf)
-                                            .resizable().scaledToFill()
-                                            .frame(width: vfSize.width, height: vfSize.height)
-                                            .clipped()
-                                            .mask(HStack(spacing: 0) { Color.white; Color.clear })
-                                            .opacity(0.65)
-                                    }
-                                    Rectangle()
-                                        .fill(CamIDTheme.champagneGold)
-                                        .frame(width: 1.5, height: vfSize.height)
-                                }
-                                .allowsHitTesting(false)
-                            }
-
-                            // #48 Leica M Rangefinder Framelines (35mm / 50mm / 85mm)
-                            if camera.rangefinderFrame != .off {
-                                LeicaRangefinderOverlayView(frameline: camera.rangefinderFrame)
-                                    .frame(width: vfSize.width, height: vfSize.height)
-                            }
-
-                            // #46 Spot Light EV & Kelvin Reticle Readout
-                            if camera.spotMeterEnabled, let sp = camera.spotMeterViewPoint {
-                                VStack(spacing: 4) {
-                                    Circle()
-                                        .strokeBorder(CamIDTheme.champagneGold, lineWidth: 1.8)
-                                        .frame(width: 26, height: 26)
-                                        .overlay(Circle().fill(CamIDTheme.champagneGold).frame(width: 4, height: 4))
-                                    Text("\(camera.spotMeterEVText) · \(camera.spotMeterKelvinText)")
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(CamIDTheme.deepBlack)
-                                        .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .background(CamIDTheme.champagneGold, in: Capsule())
-                                }
-                                .position(x: max(62, min(vfSize.width - 62, sp.x)), y: max(40, min(vfSize.height - 40, sp.y)))
-                                .allowsHitTesting(false)
-                            }
-
-                            CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
-                                .frame(width: vfSize.width, height: vfSize.height)
-
-                            // Live Pose Guide Overlay
-                            if camera.activePoseGuide != .none {
-                                PoseGuideOverlayView(pose: camera.activePoseGuide)
-                                    .frame(width: vfSize.width, height: vfSize.height)
-                            }
-
-                            // 3D Top-Down Flatlay Level (auto appears when pointing phone straight down!)
-                            if camera.isFlatlayLevelActive {
-                                Flatlay3DLevelView(gravityX: camera.flatlayGravityX, gravityY: camera.flatlayGravityY)
-                            }
-
-                            // 3x Focus Loupe (for Macro / Manual Focus precision)
-                            if camera.focusLoupeEnabled {
-                                FocusLoupeOverlayView(loupeImage: camera.focusLoupeImage)
-                                    .position(x: vfSize.width * 0.5, y: vfSize.height * 0.42)
-                            }
-
-                            // Floating Movable Shutter Orb (ideal for 1-handed landscape shooting!)
-                            if camera.floatingShutterEnabled {
-                                Button {
-                                    preferences.triggerHaptic(.heavy)
-                                    camera.triggerShutter()
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color.black.opacity(0.45))
-                                            .frame(width: 58, height: 58)
-                                        Circle()
-                                            .strokeBorder(CamIDTheme.champagneGold, lineWidth: 2.8)
-                                            .frame(width: 58, height: 58)
-                                        Circle()
-                                            .fill(camera.isCapturing ? CamIDTheme.dangerRed : CamIDTheme.pureWhite)
-                                            .frame(width: 42, height: 42)
-                                    }
-                                    .shadow(color: .black.opacity(0.6), radius: 8)
-                                }
-                                .position(
-                                    x: floatingShutterPos.x * vfSize.width,
-                                    y: floatingShutterPos.y * vfSize.height
-                                )
-                                .gesture(
-                                    DragGesture()
-                                        .onChanged { val in
-                                            let nx = max(0.10, min(0.90, val.location.x / max(1, vfSize.width)))
-                                            let ny = max(0.14, min(0.84, val.location.y / max(1, vfSize.height)))
-                                            floatingShutterPos = CGPoint(x: nx, y: ny)
-                                        }
-                                )
-                            }
-
-                            // Tap-to-focus box
-                            if let pt = camera.focusIndicatorPoint {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(CamIDTheme.champagneGold, lineWidth: 1.6)
-                                    .frame(width: 68, height: 68)
-                                    .overlay(alignment: .top) {
-                                        if camera.isAEAFlocked {
-                                            Text("KHÓA AE/AF")
-                                                .font(.system(size: 8.5, weight: .bold))
-                                                .foregroundStyle(CamIDTheme.deepBlack)
-                                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                                .background(CamIDTheme.champagneGold, in: Capsule())
-                                                .offset(y: -16)
-                                        }
-                                    }
-                                    .position(pt)
-                                    .allowsHitTesting(false)
-                            }
-
-                            // Countdown & Long Exposure Overlays
-                            if camera.isCountingDown {
-                                ZStack {
-                                    Color.black.opacity(0.35)
-                                    VStack(spacing: 8) {
-                                        Text("\(camera.remainingCountdown)")
-                                            .font(.system(size: 74, weight: .bold, design: .rounded))
-                                            .foregroundStyle(CamIDTheme.champagneGold)
-                                        Button("Hủy đếm ngược") { camera.cancelCountdown() }
-                                            .font(.caption.bold()).foregroundStyle(.white)
-                                            .padding(.horizontal, 14).padding(.vertical, 7)
-                                            .background(Color.black.opacity(0.65), in: Capsule())
-                                    }
-                                }
-                            }
-
-                            if camera.isRecordingLongExposure {
-                                ZStack {
-                                    Color.black.opacity(0.28)
-                                    VStack(spacing: 10) {
-                                        ProgressView(value: camera.longExposureProgress)
-                                            .tint(CamIDTheme.champagneGold).frame(width: 180)
-                                        Text("Đang phơi sáng lâu · Giữ vững tay...")
-                                            .font(.caption.bold()).foregroundStyle(.white)
-                                            .padding(.horizontal, 12).padding(.vertical, 6)
-                                            .background(Color.black.opacity(0.7), in: Capsule())
-                                    }
-                                }
-                            }
-
-                            // Fixed Top + Bottom HUD inside Viewfinder
-                            VStack(spacing: 6) {
-                                liveTelemetryBar
-
-                                HStack(spacing: 8) {
-                                    if camera.isRecordingVideo {
-                                        HStack(spacing: 6) {
-                                            Circle().fill(CamIDTheme.dangerRed).frame(width: 8, height: 8)
-                                            Text(camera.formattedVideoDuration)
-                                                .font(.caption.monospaced().bold()).foregroundStyle(.white)
-                                        }
-                                        .padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.74), in: Capsule())
-                                    }
-
-                                    if camera.showFalseColorIRE {
-                                        HStack(spacing: 4) {
-                                            Circle().fill(Color.purple).frame(width: 6, height: 6)
-                                            Circle().fill(Color.green).frame(width: 6, height: 6)
-                                            Circle().fill(Color.pink).frame(width: 6, height: 6)
-                                            Circle().fill(Color.red).frame(width: 6, height: 6)
-                                            Text("IRE")
-                                        }
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 8).padding(.vertical, 4)
-                                        .background(Color.black.opacity(0.76), in: Capsule())
-                                    }
-
-                                    if voiceShutter.isListening {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "waveform")
-                                            Text("Giọng nói")
-                                        }
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(CamIDTheme.deepBlack)
-                                        .padding(.horizontal, 8).padding(.vertical, 4)
-                                        .background(CamIDTheme.champagneGold, in: Capsule())
-                                    }
-
-                                    if filmRollStore.roll.isActive {
-                                        Button { showFilmRollSheet = true } label: {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: "film")
-                                                Text("Phim \(filmRollStore.roll.shotFileNames.count)/\(filmRollStore.roll.capacity)")
-                                            }
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(CamIDTheme.deepBlack)
-                                            .padding(.horizontal, 8).padding(.vertical, 4)
-                                            .background(CamIDTheme.champagneGold, in: Capsule())
-                                        }
-                                    }
-
-                                    if camera.physicalOrientation.isLandscape {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "rectangle.landscape.rotate")
-                                            Text("NGANG")
-                                        }
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(CamIDTheme.deepBlack)
-                                        .padding(.horizontal, 8).padding(.vertical, 4)
-                                        .background(CamIDTheme.champagneGold, in: Capsule())
-                                    }
-
-                                    if camera.handGestureShutterEnabled {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "hand.raised.fill")
-                                            Text("Giơ tay ✋")
-                                        }
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(CamIDTheme.champagneGold)
-                                        .padding(.horizontal, 8).padding(.vertical, 4)
-                                        .background(Color.black.opacity(0.72), in: Capsule())
-                                    }
-
-                                    if camera.isRecordingTimeLapse {
-                                        HStack(spacing: 6) {
-                                            Circle().fill(CamIDTheme.champagneGold).frame(width: 8, height: 8)
-                                            Text("Time-Lapse: \(camera.timeLapseFrameCount) khung")
-                                                .font(.caption.bold()).foregroundStyle(.white)
-                                        }
-                                        .padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.74), in: Capsule())
-
-                                        Button {
-                                            isTimeLapseBlackout = true
-                                        } label: {
-                                            Label("Tối màn", systemImage: "moon.zzz.fill")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(CamIDTheme.champagneGold)
-                                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                                .background(Color.black.opacity(0.78), in: Capsule())
-                                        }
-                                    }
-
-                                    if camera.aiAutoBeautifyEnabled {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "sparkles").foregroundStyle(CamIDTheme.champagneGold)
-                                            Text(camera.aiDetectedSceneLabel ?? "AI đang phân tích...")
-                                                .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
-                                        }
-                                        .padding(.horizontal, 9).padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.72), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.55), lineWidth: 0.8))
-                                    }
-
-                                    if camera.isAutoShooting {
-                                        HStack(spacing: 5) {
-                                            Circle().fill(CamIDTheme.deepBlack).frame(width: 7, height: 7)
-                                            Text("Auto \(camera.autoShootProgressCount)/\(camera.autoShootTargetCount)")
-                                                .font(.system(size: 11, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
-                                        }
-                                        .padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background(CamIDTheme.champagneGold, in: Capsule())
-                                    }
-
-                                    Spacer()
-
-                                    if camera.captureMode == .video || camera.clapTriggerEnabled {
-                                        micLevelMeterPill
-                                    }
-                                }
-
-                                if camera.showLiveHistogram {
-                                    HStack {
-                                        RealHistogramView(histogram: camera.liveHistogram)
-                                            .frame(width: 140, height: 56).opacity(0.88)
-                                        Spacer()
-                                    }
-                                }
-
-                                Spacer(minLength: 4)
-
-                                if camera.framingCoachEnabled {
-                                    HStack(spacing: 6) {
-                                        Text("\(camera.framingCoachScore)/100")
-                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(CamIDTheme.deepBlack)
-                                            .padding(.horizontal, 7).padding(.vertical, 3)
-                                            .background(camera.framingCoachScore >= 85 ? CamIDTheme.champagneGold : Color.white, in: Capsule())
-                                        Text(camera.framingCoachTip)
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.72), in: Capsule())
-                                }
-
-                                if let feedback = camera.captureFeedback {
-                                    Text(feedback)
-                                        .font(.caption.weight(.medium)).foregroundStyle(CamIDTheme.pureWhite)
-                                        .padding(.horizontal, 12).padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.76), in: Capsule())
-                                }
-
-                                // Sleek Non-Overlapping Precision Zoom Dial
-                                ZoomDialView(
-                                    currentZoom: camera.currentDisplayZoom,
-                                    minZoom: camera.minDisplayZoom,
-                                    maxZoom: camera.maxDisplayZoom,
-                                    quickStops: camera.quickZoomStops
-                                ) { newZoom in
-                                    camera.setDisplayZoom(newZoom)
-                                }
-                                .padding(.bottom, 4)
-                            }
-                            .padding(11)
-                            .frame(width: vfSize.width, height: vfSize.height)
+                            viewfinderBaseLayers(vfSize: vfSize)
+                            viewfinderProOverlays(vfSize: vfSize)
+                            viewfinderHUD(vfSize: vfSize)
                         } else {
                             permissionFallbackCard
                         }
@@ -531,6 +181,320 @@ struct CameraView: View {
                 onDiscardAll: { camera.discardAllAutoShootShots() }
             )
         }
+    }
+
+    // MARK: - Modular Viewfinder Subviews (Fast Type-Checking & Strict Bounds)
+
+    @ViewBuilder
+    private func viewfinderBaseLayers(vfSize: CGSize) -> some View {
+        CameraPreviewRepresentable(session: camera.session) { devPt, viewPt in
+            camera.focusAndExpose(at: devPt, viewPoint: viewPt, lock: camera.isAEAFlocked)
+            preferences.triggerHaptic(.light)
+        }
+        .frame(width: vfSize.width, height: vfSize.height)
+
+        if camera.needsLiveProcessedOverlay, let liveImg = camera.liveProcessedFrame {
+            Image(uiImage: liveImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: vfSize.width, height: vfSize.height)
+                .clipped()
+                .allowsHitTesting(false)
+        }
+
+        if camera.captureMode == .photo, let ratio = camera.aspectMask.cropRatio {
+            cinemaAspectMaskOverlay(targetRatio: ratio, in: vfSize)
+                .allowsHitTesting(false)
+        }
+
+        if camera.isFrontCamera && camera.selfieRingLight != .off {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(camera.selfieRingLight.color, lineWidth: 26)
+                .shadow(color: camera.selfieRingLight.color.opacity(0.85), radius: 18)
+                .allowsHitTesting(false)
+        }
+
+        if let ghostImg = camera.ghostOverlayImage {
+            Image(uiImage: ghostImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: vfSize.width, height: vfSize.height)
+                .clipped()
+                .opacity(camera.ghostOverlayOpacity)
+                .allowsHitTesting(false)
+        }
+
+        if camera.cloneModeEnabled {
+            ZStack {
+                if let leftHalf = camera.cloneFirstHalfImage {
+                    Image(uiImage: leftHalf)
+                        .resizable().scaledToFill()
+                        .frame(width: vfSize.width, height: vfSize.height)
+                        .clipped()
+                        .mask(HStack(spacing: 0) { Color.white; Color.clear })
+                        .opacity(0.65)
+                }
+                Rectangle()
+                    .fill(CamIDTheme.champagneGold)
+                    .frame(width: 1.5, height: vfSize.height)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func viewfinderProOverlays(vfSize: CGSize) -> some View {
+        if camera.rangefinderFrame != .off {
+            LeicaRangefinderOverlayView(frameline: camera.rangefinderFrame)
+                .frame(width: vfSize.width, height: vfSize.height)
+        }
+
+        if camera.spotMeterEnabled, let sp = camera.spotMeterViewPoint {
+            VStack(spacing: 4) {
+                Circle()
+                    .strokeBorder(CamIDTheme.champagneGold, lineWidth: 1.8)
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().fill(CamIDTheme.champagneGold).frame(width: 4, height: 4))
+                Text("\(camera.spotMeterEVText) · \(camera.spotMeterKelvinText)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(CamIDTheme.deepBlack)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(CamIDTheme.champagneGold, in: Capsule())
+            }
+            .position(x: max(62, min(vfSize.width - 62, sp.x)), y: max(40, min(vfSize.height - 40, sp.y)))
+            .allowsHitTesting(false)
+        }
+
+        CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
+            .frame(width: vfSize.width, height: vfSize.height)
+
+        if camera.activePoseGuide != .none {
+            PoseGuideOverlayView(pose: camera.activePoseGuide)
+                .frame(width: vfSize.width, height: vfSize.height)
+        }
+
+        if camera.isFlatlayLevelActive {
+            Flatlay3DLevelView(gravityX: camera.flatlayGravityX, gravityY: camera.flatlayGravityY)
+        }
+
+        if camera.focusLoupeEnabled {
+            FocusLoupeOverlayView(loupeImage: camera.focusLoupeImage)
+                .position(x: vfSize.width * 0.5, y: vfSize.height * 0.42)
+        }
+
+        if camera.floatingShutterEnabled {
+            Button {
+                preferences.triggerHaptic(.heavy)
+                camera.triggerShutter()
+            } label: {
+                ZStack {
+                    Circle().fill(Color.black.opacity(0.45)).frame(width: 58, height: 58)
+                    Circle().strokeBorder(CamIDTheme.champagneGold, lineWidth: 2.8).frame(width: 58, height: 58)
+                    Circle().fill(camera.isCapturing ? CamIDTheme.dangerRed : CamIDTheme.pureWhite).frame(width: 42, height: 42)
+                }
+                .shadow(color: .black.opacity(0.6), radius: 8)
+            }
+            .position(x: floatingShutterPos.x * vfSize.width, y: floatingShutterPos.y * vfSize.height)
+            .gesture(
+                DragGesture()
+                    .onChanged { val in
+                        let nx = max(0.10, min(0.90, val.location.x / max(1, vfSize.width)))
+                        let ny = max(0.14, min(0.84, val.location.y / max(1, vfSize.height)))
+                        floatingShutterPos = CGPoint(x: nx, y: ny)
+                    }
+            )
+        }
+
+        if let pt = camera.focusIndicatorPoint {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(CamIDTheme.champagneGold, lineWidth: 1.6)
+                .frame(width: 68, height: 68)
+                .overlay(alignment: .top) {
+                    if camera.isAEAFlocked {
+                        Text("KHÓA AE/AF")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(CamIDTheme.deepBlack)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(CamIDTheme.champagneGold, in: Capsule())
+                            .offset(y: -16)
+                    }
+                }
+                .position(pt)
+                .allowsHitTesting(false)
+        }
+
+        if camera.isCountingDown {
+            ZStack {
+                Color.black.opacity(0.35)
+                VStack(spacing: 8) {
+                    Text("\(camera.remainingCountdown)")
+                        .font(.system(size: 74, weight: .bold, design: .rounded))
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                    Button("Hủy đếm ngược") { camera.cancelCountdown() }
+                        .font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(Color.black.opacity(0.65), in: Capsule())
+                }
+            }
+        }
+
+        if camera.isRecordingLongExposure {
+            ZStack {
+                Color.black.opacity(0.28)
+                VStack(spacing: 10) {
+                    ProgressView(value: camera.longExposureProgress)
+                        .tint(CamIDTheme.champagneGold).frame(width: 180)
+                    Text("Đang phơi sáng lâu · Giữ vững tay...")
+                        .font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.7), in: Capsule())
+                }
+            }
+        }
+    }
+
+    private var viewfinderStatusBadgesRow: some View {
+        HStack(spacing: 6) {
+            if camera.isRecordingVideo {
+                HStack(spacing: 5) {
+                    Circle().fill(CamIDTheme.dangerRed).frame(width: 8, height: 8)
+                    Text(camera.formattedVideoDuration).font(.caption.monospaced().bold()).foregroundStyle(.white)
+                }
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Color.black.opacity(0.74), in: Capsule())
+            }
+
+            if camera.showFalseColorIRE {
+                HStack(spacing: 3) {
+                    Circle().fill(Color.purple).frame(width: 6, height: 6)
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Circle().fill(Color.pink).frame(width: 6, height: 6)
+                    Circle().fill(Color.red).frame(width: 6, height: 6)
+                    Text("IRE")
+                }
+                .font(.system(size: 9.5, weight: .bold)).foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.black.opacity(0.76), in: Capsule())
+            }
+
+            if voiceShutter.isListening {
+                Label("Giọng nói", systemImage: "waveform")
+                    .font(.system(size: 10, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(CamIDTheme.champagneGold, in: Capsule())
+            }
+
+            if filmRollStore.roll.isActive {
+                Button { showFilmRollSheet = true } label: {
+                    Label("Phim \(filmRollStore.roll.shotFileNames.count)/\(filmRollStore.roll.capacity)", systemImage: "film")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(CamIDTheme.champagneGold, in: Capsule())
+                }
+            }
+
+            if camera.physicalOrientation.isLandscape {
+                Label("NGANG", systemImage: "rectangle.landscape.rotate")
+                    .font(.system(size: 10, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(CamIDTheme.champagneGold, in: Capsule())
+            }
+
+            if camera.handGestureShutterEnabled {
+                Label("Giơ tay ✋", systemImage: "hand.raised.fill")
+                    .font(.system(size: 10, weight: .bold)).foregroundStyle(CamIDTheme.champagneGold)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.black.opacity(0.72), in: Capsule())
+            }
+
+            if camera.isRecordingTimeLapse {
+                HStack(spacing: 5) {
+                    Circle().fill(CamIDTheme.champagneGold).frame(width: 7, height: 7)
+                    Text("TL: \(camera.timeLapseFrameCount)").font(.caption2.bold()).foregroundStyle(.white)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.black.opacity(0.74), in: Capsule())
+
+                Button { isTimeLapseBlackout = true } label: {
+                    Label("Tối màn", systemImage: "moon.zzz.fill")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(CamIDTheme.champagneGold)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.78), in: Capsule())
+                }
+            }
+
+            if camera.aiAutoBeautifyEnabled {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles").foregroundStyle(CamIDTheme.champagneGold)
+                    Text(camera.aiDetectedSceneLabel ?? "AI...").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.black.opacity(0.72), in: Capsule())
+            }
+
+            if camera.isAutoShooting {
+                Text("Auto \(camera.autoShootProgressCount)/\(camera.autoShootTargetCount)")
+                    .font(.system(size: 10.5, weight: .bold)).foregroundStyle(CamIDTheme.deepBlack)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(CamIDTheme.champagneGold, in: Capsule())
+            }
+
+            Spacer(minLength: 2)
+
+            if camera.captureMode == .video || camera.clapTriggerEnabled {
+                micLevelMeterPill
+            }
+        }
+    }
+
+    private func viewfinderHUD(vfSize: CGSize) -> some View {
+        VStack(spacing: 6) {
+            liveTelemetryBar
+            viewfinderStatusBadgesRow
+
+            if camera.showLiveHistogram {
+                HStack {
+                    RealHistogramView(histogram: camera.liveHistogram)
+                        .frame(width: 140, height: 56).opacity(0.88)
+                    Spacer()
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if camera.framingCoachEnabled {
+                HStack(spacing: 6) {
+                    Text("\(camera.framingCoachScore)/100")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(CamIDTheme.deepBlack)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(camera.framingCoachScore >= 85 ? CamIDTheme.champagneGold : Color.white, in: Capsule())
+                    Text(camera.framingCoachTip)
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.black.opacity(0.72), in: Capsule())
+            }
+
+            if let feedback = camera.captureFeedback {
+                Text(feedback)
+                    .font(.caption.weight(.medium)).foregroundStyle(CamIDTheme.pureWhite)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.76), in: Capsule())
+            }
+
+            ZoomDialView(
+                currentZoom: camera.currentDisplayZoom,
+                minZoom: camera.minDisplayZoom,
+                maxZoom: camera.maxDisplayZoom,
+                quickStops: camera.quickZoomStops
+            ) { newZoom in
+                camera.setDisplayZoom(newZoom)
+            }
+            .padding(.bottom, 4)
+        }
+        .padding(11)
+        .frame(width: vfSize.width, height: vfSize.height)
     }
 
     // MARK: - Stable Feature Pill Strip (Below Viewfinder — Never Covers Zoom!)
