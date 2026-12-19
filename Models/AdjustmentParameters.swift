@@ -448,6 +448,30 @@ enum VintageLensStyle: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
 }
 
+enum FlagshipCameraProfile: String, CaseIterable, Identifiable, Codable {
+    case none = "Tắt"
+    case fujiClassicChrome = "Fuji Classic Chrome"
+    case fujiClassicNeg = "Fuji Classic Neg"
+    case leicaM11 = "Leica M11 Look"
+    case ricohGRPositive = "Ricoh GR Positive"
+    case hasselbladNatural = "Hasselblad Natural"
+    case kodakPortra400 = "Kodak Portra 400"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .none: return "Tắt"
+        case .fujiClassicChrome: return "Fuji Chrome"
+        case .fujiClassicNeg: return "Fuji Neg"
+        case .leicaM11: return "Leica M11"
+        case .ricohGRPositive: return "Ricoh GR"
+        case .hasselbladNatural: return "Hasselblad"
+        case .kodakPortra400: return "Portra 400"
+        }
+    }
+}
+
 struct SpotHealPoint: Identifiable, Codable, Equatable, Hashable {
     var id: UUID = UUID()
     var normalizedX: Double // 0...1 top-left UI coordinates
@@ -531,6 +555,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
     var zoomBlurAmount: Double = 0.0
     var vhsRetroAmount: Double = 0.0
     var photoRestoreAmount: Double = 0.0
+    var cameraProfile: FlagshipCameraProfile = .none
+    var cameraProfileIntensity: Double = 1.0
+    var godRaysIntensity: Double = 0.0
+    var godRaysX: Double = 0.78
+    var godRaysY: Double = 0.85
+    var prismFlareIntensity: Double = 0.0
 
     // Local Masking (Subject & Sky Gradient)
     var masking: LocalMaskingSettings = .identity
@@ -587,6 +617,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
         zoomBlurAmount: Double = 0.0,
         vhsRetroAmount: Double = 0.0,
         photoRestoreAmount: Double = 0.0,
+        cameraProfile: FlagshipCameraProfile = .none,
+        cameraProfileIntensity: Double = 1.0,
+        godRaysIntensity: Double = 0.0,
+        godRaysX: Double = 0.78,
+        godRaysY: Double = 0.85,
+        prismFlareIntensity: Double = 0.0,
         masking: LocalMaskingSettings = .identity,
         curves: RGBToneCurves = .identity,
         hsl: HSLSettings = .empty,
@@ -634,6 +670,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
         self.zoomBlurAmount = zoomBlurAmount
         self.vhsRetroAmount = vhsRetroAmount
         self.photoRestoreAmount = photoRestoreAmount
+        self.cameraProfile = cameraProfile
+        self.cameraProfileIntensity = cameraProfileIntensity
+        self.godRaysIntensity = godRaysIntensity
+        self.godRaysX = godRaysX
+        self.godRaysY = godRaysY
+        self.prismFlareIntensity = prismFlareIntensity
         self.masking = masking
         self.curves = curves
         self.hsl = hsl
@@ -684,6 +726,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
         zoomBlurAmount = try c.decodeIfPresent(Double.self, forKey: .zoomBlurAmount) ?? 0
         vhsRetroAmount = try c.decodeIfPresent(Double.self, forKey: .vhsRetroAmount) ?? 0
         photoRestoreAmount = try c.decodeIfPresent(Double.self, forKey: .photoRestoreAmount) ?? 0
+        cameraProfile = try c.decodeIfPresent(FlagshipCameraProfile.self, forKey: .cameraProfile) ?? .none
+        cameraProfileIntensity = try c.decodeIfPresent(Double.self, forKey: .cameraProfileIntensity) ?? 1.0
+        godRaysIntensity = try c.decodeIfPresent(Double.self, forKey: .godRaysIntensity) ?? 0
+        godRaysX = try c.decodeIfPresent(Double.self, forKey: .godRaysX) ?? 0.78
+        godRaysY = try c.decodeIfPresent(Double.self, forKey: .godRaysY) ?? 0.85
+        prismFlareIntensity = try c.decodeIfPresent(Double.self, forKey: .prismFlareIntensity) ?? 0
         masking = try c.decodeIfPresent(LocalMaskingSettings.self, forKey: .masking) ?? .identity
         curves = try c.decodeIfPresent(RGBToneCurves.self, forKey: .curves) ?? .identity
         hsl = try c.decodeIfPresent(HSLSettings.self, forKey: .hsl) ?? .empty
@@ -729,6 +777,9 @@ struct ColorFormula: Codable, Equatable, Hashable {
         abs(zoomBlurAmount) < 0.001 &&
         abs(vhsRetroAmount) < 0.001 &&
         abs(photoRestoreAmount) < 0.001 &&
+        (cameraProfile == .none || abs(cameraProfileIntensity) < 0.001) &&
+        abs(godRaysIntensity) < 0.001 &&
+        abs(prismFlareIntensity) < 0.001 &&
         masking.isIdentity &&
         abs(monochromeStrength) < 0.001 &&
         abs(sepiaStrength) < 0.001 &&
@@ -784,6 +835,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
             zoomBlurAmount: zoomBlurAmount * t,
             vhsRetroAmount: vhsRetroAmount * t,
             photoRestoreAmount: photoRestoreAmount * t,
+            cameraProfile: cameraProfile,
+            cameraProfileIntensity: cameraProfileIntensity * t,
+            godRaysIntensity: godRaysIntensity * t,
+            godRaysX: godRaysX,
+            godRaysY: godRaysY,
+            prismFlareIntensity: prismFlareIntensity * t,
             masking: masking,
             curves: curves.scaled(by: t),
             hsl: hsl.scaled(by: t),
@@ -836,6 +893,12 @@ struct ColorFormula: Codable, Equatable, Hashable {
             zoomBlurAmount: max(0.0, min(1.0, zoomBlurAmount + manual.zoomBlurAmount)),
             vhsRetroAmount: max(0.0, min(1.0, vhsRetroAmount + manual.vhsRetroAmount)),
             photoRestoreAmount: max(0.0, min(1.0, photoRestoreAmount + manual.photoRestoreAmount)),
+            cameraProfile: manual.cameraProfile != .none ? manual.cameraProfile : cameraProfile,
+            cameraProfileIntensity: manual.cameraProfile != .none ? manual.cameraProfileIntensity : cameraProfileIntensity,
+            godRaysIntensity: max(0.0, min(1.0, godRaysIntensity + manual.godRaysIntensity)),
+            godRaysX: manual.godRaysIntensity > 0.005 ? manual.godRaysX : godRaysX,
+            godRaysY: manual.godRaysIntensity > 0.005 ? manual.godRaysY : godRaysY,
+            prismFlareIntensity: max(0.0, min(1.0, prismFlareIntensity + manual.prismFlareIntensity)),
             masking: manual.masking.isIdentity ? masking : manual.masking,
             curves: curves.combined(with: manual.curves),
             hsl: hsl.combined(with: manual.hsl),

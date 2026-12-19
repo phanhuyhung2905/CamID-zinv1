@@ -109,6 +109,29 @@ struct CameraView: View {
                                 .allowsHitTesting(false)
                             }
 
+                            // #48 Leica M Rangefinder Framelines (35mm / 50mm / 85mm)
+                            if camera.rangefinderFrame != .off {
+                                LeicaRangefinderOverlayView(frameline: camera.rangefinderFrame)
+                                    .frame(width: vfSize.width, height: vfSize.height)
+                            }
+
+                            // #46 Spot Light EV & Kelvin Reticle Readout
+                            if camera.spotMeterEnabled, let sp = camera.spotMeterViewPoint {
+                                VStack(spacing: 4) {
+                                    Circle()
+                                        .strokeBorder(CamIDTheme.champagneGold, lineWidth: 1.8)
+                                        .frame(width: 26, height: 26)
+                                        .overlay(Circle().fill(CamIDTheme.champagneGold).frame(width: 4, height: 4))
+                                    Text("\(camera.spotMeterEVText) · \(camera.spotMeterKelvinText)")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(CamIDTheme.deepBlack)
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(CamIDTheme.champagneGold, in: Capsule())
+                                }
+                                .position(x: max(62, min(vfSize.width - 62, sp.x)), y: max(40, min(vfSize.height - 40, sp.y)))
+                                .allowsHitTesting(false)
+                            }
+
                             CompositionOverlayView(state: guides, rollRadians: camera.horizonRollRadians)
                                 .frame(width: vfSize.width, height: vfSize.height)
 
@@ -344,6 +367,22 @@ struct CameraView: View {
 
                                 Spacer(minLength: 4)
 
+                                if camera.framingCoachEnabled {
+                                    HStack(spacing: 6) {
+                                        Text("\(camera.framingCoachScore)/100")
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(CamIDTheme.deepBlack)
+                                            .padding(.horizontal, 7).padding(.vertical, 3)
+                                            .background(camera.framingCoachScore >= 85 ? CamIDTheme.champagneGold : Color.white, in: Capsule())
+                                        Text(camera.framingCoachTip)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.72), in: Capsule())
+                                }
+
                                 if let feedback = camera.captureFeedback {
                                     Text(feedback)
                                         .font(.caption.weight(.medium)).foregroundStyle(CamIDTheme.pureWhite)
@@ -460,12 +499,15 @@ struct CameraView: View {
             if !rec { isTimeLapseBlackout = false }
         }
         .onChange(of: camera.liveFilterPreset) { _, _ in camera.syncLiveOverlaySettings() }
+        .onChange(of: camera.liveCameraProfile) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showZebraStripes) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showFocusPeaking) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showFalseColorIRE) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.showLiveHistogram) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.handGestureShutterEnabled) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.focusLoupeEnabled) { _, _ in camera.syncLiveOverlaySettings() }
+        .onChange(of: camera.framingCoachEnabled) { _, _ in camera.syncLiveOverlaySettings() }
+        .onChange(of: camera.spotMeterEnabled) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.preCaptureEnabled) { _, _ in camera.syncLiveOverlaySettings() }
         .onChange(of: camera.clapTriggerEnabled) { _, _ in camera.updateAudioMonitorState() }
         .onChange(of: camera.selfieRingLight) { _, _ in camera.updateRingLightBrightness() }
@@ -612,6 +654,11 @@ struct CameraView: View {
                         Label(camera.mirrorCamEnabled ? "✓ Chụp Phản Chiếu Gương (Đang bật)" : "Chụp Phản Chiếu Gương (Mirror)", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                     }
                     Divider()
+                    Menu("Khung ngắm Leica Rangefinder (\(camera.rangefinderFrame.rawValue))") {
+                        ForEach(RangefinderFrameline.allCases) { rf in
+                            Button(rf.rawValue) { camera.rangefinderFrame = rf }
+                        }
+                    }
                     if camera.ghostOverlayImage != nil {
                         Button("Tắt lớp Bóng Ma (Ghost Overlay)", role: .destructive) { camera.ghostOverlayImage = nil }
                     } else {
@@ -993,12 +1040,30 @@ struct CameraView: View {
     private var liveFilterPickerStrip: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("XEM TRƯỚC BỘ MÀU TRỰC TIẾP (LIVE LUT)")
+                Text("XEM TRƯỚC BỘ MÀU & HỆ MÀU MÁY ẢNH (LIVE 3D LUT)")
                     .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
                 Spacer()
                 Button("Đóng") { showLiveFilterStrip = false }.font(.caption2.bold()).foregroundStyle(CamIDTheme.textSecondary)
             }
             .padding(.horizontal, 14)
+
+            // #41 Flagship Camera Science Live Row (Fuji / Leica / Ricoh / Hasselblad / Portra)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(FlagshipCameraProfile.allCases) { prof in
+                        let sel = camera.liveCameraProfile == prof
+                        Button { camera.liveCameraProfile = prof } label: {
+                            Text(prof == .none ? "Hệ màu: Tắt" : prof.shortLabel)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(sel ? CamIDTheme.deepBlack : CamIDTheme.champagneGold)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(sel ? CamIDTheme.champagneGold : CamIDTheme.deepBlack, in: Capsule())
+                                .overlay(Capsule().strokeBorder(CamIDTheme.champagneGold.opacity(0.4), lineWidth: 0.8))
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -1115,6 +1180,8 @@ struct CameraView: View {
                             get: { voiceShutter.isListening },
                             set: { on in if on { voiceShutter.startListening() } else { voiceShutter.stopListening() } }
                         ))
+                        Toggle("Trợ lý chấm điểm bố cục AI (Live Coach)", isOn: $camera.framingCoachEnabled)
+                        Toggle("Đo sáng điểm EV & Độ K tại điểm chạm", isOn: $camera.spotMeterEnabled)
                         Toggle("Bản đồ sáng ARRI/RED (False Color IRE)", isOn: $camera.showFalseColorIRE)
                         Toggle("Chụp bằng Giơ Tay ✋ (Vision)", isOn: $camera.handGestureShutterEnabled)
                         Toggle("Kính lúp lấy nét 3× (Focus Loupe)", isOn: $camera.focusLoupeEnabled)

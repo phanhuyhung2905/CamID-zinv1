@@ -151,12 +151,18 @@ private final class LiveFrameBridge: @unchecked Sendable {
     var lastAISceneTime: Date = .distantPast
     var activePhysicalOrientation: PhysicalCameraOrientation = .portrait
 
-    // Hand Gesture Shutter & 3x Focus Loupe
+    // Hand Gesture Shutter, 3x Focus Loupe, AI Framing Coach & Spot Meter
     var activeHandGestureShutter: Bool = false
     var isDetectingHand: Bool = false
     var lastHandCheckTime: Date = .distantPast
     var lastHandTriggerTime: Date = .distantPast
     var activeFocusLoupe: Bool = false
+    var activeFramingCoach: Bool = false
+    var isAnalyzingFraming: Bool = false
+    var lastFramingCheckTime: Date = .distantPast
+    var currentHorizonAbsRad: Double = 0.0
+    var pendingSpotDevicePoint: CGPoint? = nil
+    var pendingSpotViewPoint: CGPoint? = nil
 
     // Night Stack Pro (6-frame aligned low-light merge)
     var capturingNightStack: Bool = false
@@ -272,10 +278,21 @@ final class CameraService: NSObject, ObservableObject {
 
     // Live Pro Overlays
     @Published var liveFilterPreset: ColorPreset? = nil
+    @Published var liveCameraProfile: FlagshipCameraProfile = .none
     @Published var showLiveHistogram: Bool = false
     @Published var showFocusPeaking: Bool = false
     @Published var showZebraStripes: Bool = false
     @Published var showFalseColorIRE: Bool = false
+
+    // #44 Live AI Framing Coach, #46 Spot Light & Kelvin Meter, #48 Leica Rangefinder
+    @Published var framingCoachEnabled: Bool = false
+    @Published private(set) var framingCoachScore: Int = 85
+    @Published private(set) var framingCoachTip: String = "Đang phân tích bố cục..."
+    @Published var spotMeterEnabled: Bool = false
+    @Published private(set) var spotMeterViewPoint: CGPoint? = nil
+    @Published private(set) var spotMeterEVText: String = ""
+    @Published private(set) var spotMeterKelvinText: String = ""
+    @Published var rangefinderFrame: RangefinderFrameline = .off
 
     // Flagship Camera Modes (#18 Clone/Mirror, #28 Ghost, #29 Light Trails, #37 Crowd Eraser, #38 Pre-Capture)
     @Published var crowdEraserEnabled: Bool = false
@@ -370,13 +387,20 @@ final class CameraService: NSObject, ObservableObject {
     private nonisolated let frameBridge = LiveFrameBridge()
 
     var effectiveLiveFormula: ColorFormula? {
+        var base: ColorFormula? = liveFilterPreset?.formula
+        if liveCameraProfile != .none {
+            var profF = ColorFormula.identity
+            profF.cameraProfile = liveCameraProfile
+            profF.cameraProfileIntensity = 1.0
+            base = base != nil ? base!.combined(with: profF) : profF
+        }
         if aiAutoBeautifyEnabled, let aiF = aiActiveBeautyFormula {
-            if let manualPreset = liveFilterPreset {
-                return manualPreset.formula.combined(with: aiF.scaled(by: 0.5))
+            if let b = base {
+                return b.combined(with: aiF.scaled(by: 0.5))
             }
             return aiF
         }
-        return liveFilterPreset?.formula
+        return base
     }
 
     var needsLiveProcessedOverlay: Bool {
@@ -398,10 +422,13 @@ final class CameraService: NSObject, ObservableObject {
         frameBridge.activeAIAutoBeautify = aiAutoBeautifyEnabled
         frameBridge.activeHandGestureShutter = handGestureShutterEnabled
         frameBridge.activeFocusLoupe = focusLoupeEnabled
+        frameBridge.activeFramingCoach = framingCoachEnabled
         frameBridge.activePreCapture = preCaptureEnabled
         if !preCaptureEnabled { frameBridge.preCaptureRing = [] }
         frameBridge.activePhysicalOrientation = physicalOrientation
         frameBridge.lock.unlock()
+
+        if !spotMeterEnabled { spotMeterViewPoint = nil }
 
         if !aiAutoBeautifyEnabled {
             aiDetectedSceneLabel = nil
@@ -480,6 +507,9 @@ final class CameraService: NSObject, ObservableObject {
             let gz = motion.gravity.z
 
             self.horizonRollRadians = atan2(gx, -gy)
+            self.frameBridge.lock.lock()
+            self.frameBridge.currentHorizonAbsRad = abs(self.horizonRollRadians)
+            self.frameBridge.lock.unlock()
             self.flatlayGravityX = gx
             self.flatlayGravityY = gy
             self.isFlatlayLevelActive = abs(gz) > 0.78
@@ -969,6 +999,12 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func focusAndExpose(at devicePoint: CGPoint, viewPoint: CGPoint, lock: Bool) {
+        if spotMeterEnabled {
+            frameBridge.lock.lock()
+            frameBridge.pendingSpotDevicePoint = devicePoint
+            frameBridge.pendingSpotViewPoint = viewPoint
+            frameBridge.lock.unlock()
+        }
         guard let device = currentDevice else { return }
         focusIndicatorPoint = viewPoint; isAEAFlocked = lock
         sessionQueue.async {
@@ -1590,6 +1626,18 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         let aiEnabled = bridge.activeAIAutoBeautify
         let shouldRunAI = aiEnabled && !bridge.isAnalyzingAIScene && now.timeIntervalSince(bridge.lastAISceneTime) > 1.25
         let shouldCheckHand = bridge.activeHandGestureShutter && !bridge.isDetectingHand && now.timeIntervalSince(bridge.lastHandCheckTime) > 0.55 && now.timeIntervalSince(bridge.lastHandTriggerTime) > 5.0
+        let shouldRunCoach = bridge.activeFramingCoach && !bridge.isAnalyzingFraming && now.timeIntervalSince(bridge.lastFramingCheckTime) > 0.85
+        let horizonAbs = bridge.currentHorizonAbsRad
+        let spotDevPt = bridge.pendingSpotDevicePoint
+        let spotViewPt = bridge.pendingSpotViewPoint
+        if spotDevPt != nil {
+            bridge.pendingSpotDevicePoint = nil
+            bridge.pendingSpotViewPoint = nil
+        }
+        if shouldRunCoach {
+            bridge.isAnalyzingFraming = true
+            bridge.lastFramingCheckTime = now
+        }
         let wantLoupe = bridge.activeFocusLoupe
         bridge.frameCounter += 1
         let fc = bridge.frameCounter
@@ -1848,6 +1896,98 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
                     self.captureFeedback = "Đã nhận diện giơ tay ✋ · Tự đếm ngược 3 giây!"
                     self.startCountdown(seconds: 3)
                 }
+            }
+        }
+
+        // 3D. #46 Real Spot Light EV & Estimated Kelvin Meter at Tapped Point
+        if let devPt = spotDevPt, let viewPt = spotViewPt {
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            var rSum = 0.0, gSum = 0.0, bSum = 0.0, cnt = 0.0
+            if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                let w = CVPixelBufferGetWidth(pixelBuffer)
+                let h = CVPixelBufferGetHeight(pixelBuffer)
+                let bpr = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let cx = max(6, min(w - 7, Int(devPt.x * CGFloat(w))))
+                let cy = max(6, min(h - 7, Int(devPt.y * CGFloat(h))))
+                for y in (cy - 5)...(cy + 5) {
+                    let row = base.advanced(by: y * bpr).assumingMemoryBound(to: UInt8.self)
+                    for x in (cx - 5)...(cx + 5) {
+                        let o = x * 4
+                        bSum += Double(row[o]) / 255.0
+                        gSum += Double(row[o + 1]) / 255.0
+                        rSum += Double(row[o + 2]) / 255.0
+                        cnt += 1.0
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            if cnt > 0 {
+                let rm = rSum / cnt, gm = gSum / cnt, bm = bSum / cnt
+                let luma = max(0.01, 0.2126 * rm + 0.7152 * gm + 0.0722 * bm)
+                let relEV = log2(luma / 0.18) // Relative to 18% middle gray
+                let rbRatio = max(0.4, min(2.2, rm / max(0.05, bm)))
+                let estK = Int(max(2600, min(8500, (5500.0 / rbRatio).rounded())))
+                let evStr = String(format: "%+.1f EV", relEV)
+                let kStr = "\(estK)K"
+                Task { @MainActor [weak self] in
+                    self?.spotMeterViewPoint = viewPt
+                    self?.spotMeterEVText = evStr
+                    self?.spotMeterKelvinText = kStr
+                }
+            }
+        }
+
+        // 3E. #44 Live AI Framing & Composition Coach Score (Horizon + Exposure + Vision Subject Rule-of-Thirds)
+        if shouldRunCoach {
+            var score = 100
+            var tip = "Bố cục đẹp · Bấm chụp ngay!"
+            // 1. Check Horizon levelness
+            let tiltDeg = horizonAbs * 180.0 / .pi
+            let modTilt = min(tiltDeg, abs(tiltDeg - 90.0))
+            if modTilt > 4.5 {
+                score -= min(22, Int(modTilt * 2.2))
+                tip = String(format: "Nghiêng %.0f° · Cân lại đường chân trời", modTilt)
+            }
+            // 2. Check frame brightness balance
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            var lSum = 0.0, lCnt = 0.0
+            if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer), bpr = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                for y in stride(from: h / 5, to: h * 4 / 5, by: max(1, h / 10)) {
+                    let row = base.advanced(by: y * bpr).assumingMemoryBound(to: UInt8.self)
+                    for x in stride(from: 0, to: w * 4, by: 48) {
+                        lSum += (0.2126 * Double(row[x + 2]) + 0.7152 * Double(row[x + 1]) + 0.0722 * Double(row[x])) / 255.0
+                        lCnt += 1.0
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            let meanL = lCnt > 0 ? lSum / lCnt : 0.45
+            if meanL < 0.16 {
+                score -= 16
+                tip = "Khung hình hơi tối · Tăng nhẹ EV hoặc bật Chụp Đêm"
+            } else if meanL > 0.84 {
+                score -= 14
+                tip = "Hơi cháy sáng · Kéo giảm nhẹ EV"
+            }
+            // 3. Vision Face / Saliency placement check
+            let faceReq = VNDetectFaceRectanglesRequest()
+            try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: front ? .leftMirrored : .right, options: [:]).perform([faceReq])
+            if let face = faceReq.results?.first {
+                let fy = face.boundingBox.midY
+                if fy > 0.88 {
+                    score -= 15
+                    tip = "Hạ nhẹ máy xuống để không cắt sát đỉnh đầu"
+                } else if abs(face.boundingBox.midX - 0.33) < 0.14 || abs(face.boundingBox.midX - 0.67) < 0.14 {
+                    score = min(99, score + 4)
+                    if score >= 88 { tip = "Đúng quy tắc 1/3 · Góc chụp tuyệt đẹp!" }
+                }
+            }
+            let clampedScore = max(45, min(99, score))
+            bridge.lock.lock(); bridge.isAnalyzingFraming = false; bridge.lock.unlock()
+            Task { @MainActor [weak self] in
+                self?.framingCoachScore = clampedScore
+                self?.framingCoachTip = tip
             }
         }
 

@@ -367,6 +367,56 @@ struct AdvancedColorRoomView: View {
 
     private var creativeOpticsSection: some View {
         VStack(spacing: 12) {
+            // #41 Flagship Camera Science 3D LUTs (Fuji, Leica, Ricoh, Hasselblad, Kodak Portra)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("HỆ MÀU MÁY ẢNH HUYỀN THOẠI 3D LUT (CAMERA SCIENCE)")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(FlagshipCameraProfile.allCases) { prof in
+                            let selected = vm.recipe.manualFormula.cameraProfile == prof
+                            Button {
+                                vm.pushUndoCheckpoint()
+                                vm.recipe.manualFormula.cameraProfile = prof
+                                vm.commitCurrentState()
+                                vm.scheduleRender(immediate: true)
+                            } label: {
+                                Text(prof.rawValue)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(selected ? CamIDTheme.deepBlack : CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 11).padding(.vertical, 6)
+                                    .background(selected ? CamIDTheme.champagneGold : CamIDTheme.surfaceGray, in: Capsule())
+                            }
+                        }
+                    }
+                }
+
+                if vm.recipe.manualFormula.cameraProfile != .none {
+                    ParameterSliderRow(title: "Cường độ hệ màu máy ảnh", value: $vm.recipe.manualFormula.cameraProfileIntensity, range: 0...1, defaultValue: 1.0) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.cameraProfileIntensity) { _, _ in vm.scheduleRender() }
+                }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
+            // #43 Physical Volumetric God Rays & Rainbow Prism Lens Flare
+            VStack(alignment: .leading, spacing: 10) {
+                Text("TIA NẮNG XIÊN (GOD RAYS) & LĂNG KÍNH PHA LÊ")
+                    .font(.caption2.bold()).foregroundStyle(CamIDTheme.champagneGold)
+
+                ParameterSliderRow(title: "Tia nắng xiên (God Rays)", value: $vm.recipe.manualFormula.godRaysIntensity, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.godRaysIntensity) { _, _ in vm.scheduleRender() }
+                if vm.recipe.manualFormula.godRaysIntensity > 0.01 {
+                    ParameterSliderRow(title: "Vị trí nguồn nắng ngang", value: $vm.recipe.manualFormula.godRaysX, range: 0.05...0.95, defaultValue: 0.78) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.godRaysX) { _, _ in vm.scheduleRender() }
+                    ParameterSliderRow(title: "Độ cao nguồn nắng", value: $vm.recipe.manualFormula.godRaysY, range: 0.10...0.98, defaultValue: 0.85) { vm.commitCurrentState() }
+                        .onChange(of: vm.recipe.manualFormula.godRaysY) { _, _ in vm.scheduleRender() }
+                }
+                ParameterSliderRow(title: "Cầu vồng lăng kính pha lê (Prism)", value: $vm.recipe.manualFormula.prismFlareIntensity, range: 0...1) { vm.commitCurrentState() }
+                    .onChange(of: vm.recipe.manualFormula.prismFlareIntensity) { _, _ in vm.scheduleRender() }
+            }
+            .padding(12).camIDCard(cornerRadius: 14)
+
             // Vintage Lens Lab
             VStack(alignment: .leading, spacing: 10) {
                 Text("GIẢ LẬP ỐNG KÍNH HUYỀN THOẠI (VINTAGE LENS)")

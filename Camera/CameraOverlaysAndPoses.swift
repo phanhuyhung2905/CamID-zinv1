@@ -239,3 +239,73 @@ struct FocusLoupeOverlayView: View {
         .allowsHitTesting(false)
     }
 }
+
+// MARK: - #48 Leica M Rangefinder Framelines (35mm / 50mm / 85mm Preview Inside 24mm Wide View)
+
+enum RangefinderFrameline: String, CaseIterable, Identifiable {
+    case off = "Tắt khung Leica"
+    case mm35 = "35mm"
+    case mm50 = "50mm"
+    case mm85 = "85mm"
+
+    var id: String { rawValue }
+
+    /// Relative linear field-of-view scale compared to 24mm main wide lens
+    var relativeScale: CGFloat {
+        switch self {
+        case .off: return 1.0
+        case .mm35: return 24.0 / 35.0
+        case .mm50: return 24.0 / 50.0
+        case .mm85: return 24.0 / 85.0
+        }
+    }
+}
+
+struct LeicaRangefinderOverlayView: View {
+    let frameline: RangefinderFrameline
+
+    var body: some View {
+        GeometryReader { geo in
+            if frameline != .off {
+                let w = geo.size.width * frameline.relativeScale
+                let h = geo.size.height * frameline.relativeScale
+                let ox = (geo.size.width - w) / 2
+                let oy = (geo.size.height - h) / 2
+                let cornerLen: CGFloat = min(28, min(w, h) * 0.24)
+
+                ZStack {
+                    // Authentic Leica M luminous corner bright-lines
+                    Path { p in
+                        // Top-left
+                        p.move(to: CGPoint(x: ox, y: oy + cornerLen))
+                        p.addLine(to: CGPoint(x: ox, y: oy))
+                        p.addLine(to: CGPoint(x: ox + cornerLen, y: oy))
+                        // Top-right
+                        p.move(to: CGPoint(x: ox + w - cornerLen, y: oy))
+                        p.addLine(to: CGPoint(x: ox + w, y: oy))
+                        p.addLine(to: CGPoint(x: ox + w, y: oy + cornerLen))
+                        // Bottom-left
+                        p.move(to: CGPoint(x: ox, y: oy + h - cornerLen))
+                        p.addLine(to: CGPoint(x: ox, y: oy + h))
+                        p.addLine(to: CGPoint(x: ox + cornerLen, y: oy + h))
+                        // Bottom-right
+                        p.move(to: CGPoint(x: ox + w - cornerLen, y: oy + h))
+                        p.addLine(to: CGPoint(x: ox + w, y: oy + h))
+                        p.addLine(to: CGPoint(x: ox + w, y: oy + h - cornerLen))
+                    }
+                    .stroke(Color.white.opacity(0.92), style: StrokeStyle(lineWidth: 1.8, lineCap: .square))
+                    .shadow(color: CamIDTheme.champagneGold.opacity(0.65), radius: 3)
+
+                    // Focal length luminous tag inside top-left corner
+                    Text("LEICA \(frameline.rawValue)")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(CamIDTheme.champagneGold)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.6), in: Capsule())
+                        .position(x: ox + 42, y: oy - 12)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

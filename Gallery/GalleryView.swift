@@ -19,6 +19,7 @@ struct GalleryView: View {
     @State private var showPhotoMap = false
     @State private var showAICleaner = false
     @State private var showFeedPlanner = false
+    @State private var showMuseumExhibition = false
 
     enum GallerySection: String, CaseIterable {
         case recents = "Ảnh chụp"
@@ -85,6 +86,13 @@ struct GalleryView: View {
                                 Label("Lưới Feed 3 cột", systemImage: "square.grid.3x3.fill")
                                     .font(.caption.bold())
                                     .foregroundStyle(CamIDTheme.pureWhite)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(CamIDTheme.surfaceElevated, in: Capsule())
+                            }
+                            Button { showMuseumExhibition = true } label: {
+                                Label("Triển lãm toàn màn", systemImage: "play.rectangle.on.rectangle.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(CamIDTheme.champagneGold)
                                     .padding(.horizontal, 12).padding(.vertical, 7)
                                     .background(CamIDTheme.surfaceElevated, in: Capsule())
                             }
@@ -155,6 +163,9 @@ struct GalleryView: View {
             }
             .sheet(isPresented: $showFeedPlanner) {
                 FeedGridPlannerSheet()
+            }
+            .fullScreenCover(isPresented: $showMuseumExhibition) {
+                MuseumExhibitionView(assets: photoLibrary.recentAssets, photoLibrary: photoLibrary)
             }
             .sheet(item: $selectedAlbum) { album in
                 AlbumDetailSheet(

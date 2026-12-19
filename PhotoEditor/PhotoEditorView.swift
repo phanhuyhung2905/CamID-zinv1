@@ -26,6 +26,7 @@ struct PhotoEditorView: View {
     @State private var showCreativeStudios = false
     @State private var showAIStudioTools = false
     @State private var showFlagshipStudios = false
+    @State private var showMasterStudio = false
     @State private var showAISuggestionsSheet = false
     @State private var isSpotHealingMode = false
     @State private var projectTitleInput = ""
@@ -159,6 +160,9 @@ struct PhotoEditorView: View {
         .sheet(isPresented: $showFlagshipStudios) {
             FlagshipStudiosSheet(vm: vm, photoLibrary: photoLibrary, preferences: preferences)
         }
+        .sheet(isPresented: $showMasterStudio) {
+            MasterStudioSheet(vm: vm, photoLibrary: photoLibrary)
+        }
         .sheet(isPresented: $showAISuggestionsSheet) {
             aiAutoMatchSheet
         }
@@ -233,6 +237,32 @@ struct PhotoEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(CamIDTheme.pureWhite)
                             Text("Điện ảnh, Hoài cổ, Trong trẻo, Hàn Quốc, Nhật Bản, Đen trắng...")
+                                .font(.caption2)
+                                .foregroundStyle(CamIDTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(CamIDTheme.textMuted)
+                    }
+                    .padding(14)
+                    .camIDCard(cornerRadius: 18)
+                }
+
+                // Quick Master Studio (#42 Depth Refocus 3D Fog, #47 Packshot, #49 Poster Text, #45 Voice Journal)
+                Button {
+                    showMasterStudio = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "cube.transparent.fill")
+                            .font(.title3)
+                            .foregroundStyle(CamIDTheme.champagneGold)
+                            .frame(width: 44, height: 44)
+                            .background(CamIDTheme.champagneGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phòng Master · Đổi Nét 3D · Sản Phẩm · Poster · Ghi Âm")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(CamIDTheme.pureWhite)
+                            Text("Đổi khẩu độ & sương mù 3D sau chụp, bóng đổ bán hàng, chữ Poster & Nhật ký âm thanh")
                                 .font(.caption2)
                                 .foregroundStyle(CamIDTheme.textSecondary)
                         }
@@ -689,6 +719,10 @@ struct PhotoEditorView: View {
 
                 utilityPill(icon: "crown.fill", title: "Flagship 3D · PDF · OCR", isActive: false) {
                     showFlagshipStudios = true
+                }
+
+                utilityPill(icon: "cube.transparent.fill", title: "Master 3D · Sản Phẩm · Chữ", isActive: false) {
+                    showMasterStudio = true
                 }
 
                 utilityPill(icon: "level.fill", title: "AI Căn Thẳng", isActive: abs(vm.recipe.transform.straightenDegrees) > 0.2) {

@@ -466,7 +466,10 @@ final class ImageProcessingEngine: @unchecked Sendable {
             }
         }
 
-        // 9. Optional Imported External .cube 3D LUT
+        // 9. Optional Imported External .cube 3D LUT & Flagship Camera Science 3D LUT (#41)
+        if formula.cameraProfile != .none && formula.cameraProfileIntensity > 0.005 {
+            image = applyFlagshipCameraProfileLUT(to: image, profile: formula.cameraProfile, intensity: formula.cameraProfileIntensity)
+        }
         if let lut = customLUT, customLUTIntensity > 0.005 {
             let cube = CIFilter.colorCubeWithColorSpace()
             cube.inputImage = image
@@ -566,6 +569,12 @@ final class ImageProcessingEngine: @unchecked Sendable {
         }
         if formula.vhsRetroAmount > 0.005 {
             image = applyVHSGlitchRetro(to: image, extent: workingExtent, amount: formula.vhsRetroAmount)
+        }
+        if formula.godRaysIntensity > 0.005 {
+            image = applyVolumetricGodRays(to: image, extent: workingExtent, intensity: formula.godRaysIntensity, normX: formula.godRaysX, normY: formula.godRaysY)
+        }
+        if formula.prismFlareIntensity > 0.005 {
+            image = applyPrismLensFlare(to: image, extent: workingExtent, intensity: formula.prismFlareIntensity)
         }
 
         // 16. Halation, Light Leak, Artistic Texture Overlay (Bokeh/Sun/Rain)
@@ -820,6 +829,202 @@ final class ImageProcessingEngine: @unchecked Sendable {
         guard let obs = req.results?.first, obs.confidence > 0.25 else { return nil }
         let deg = Double(obs.angle) * 180.0 / .pi
         return max(-25.0, min(25.0, deg))
+    }
+
+    // MARK: - #41 Flagship Camera Science 3D LUT Emulations (24x24x24 GPU Cube Cache)
+
+    private var cameraProfileLUTCache: [FlagshipCameraProfile: Data] = [:]
+    private let profileCacheLock = NSLock()
+
+    private func applyFlagshipCameraProfileLUT(to image: CIImage, profile: FlagshipCameraProfile, intensity: Double) -> CIImage {
+        profileCacheLock.lock()
+        var cubeData = cameraProfileLUTCache[profile]
+        profileCacheLock.unlock()
+
+        if cubeData == nil {
+            let built = buildFlagshipCameraCube(profile: profile)
+            profileCacheLock.lock()
+            cameraProfileLUTCache[profile] = built
+            profileCacheLock.unlock()
+            cubeData = built
+        }
+        guard let cubeData else { return image }
+        let cube = CIFilter.colorCubeWithColorSpace()
+        cube.inputImage = image
+        cube.cubeDimension = 20
+        cube.cubeData = cubeData
+        cube.colorSpace = srgbColorSpace
+        guard let graded = cube.outputImage else { return image }
+        let amt = max(0.0, min(1.0, intensity))
+        return amt >= 0.995 ? graded : blend(overlay: graded, over: image, alpha: amt)
+    }
+
+    private func buildFlagshipCameraCube(profile: FlagshipCameraProfile) -> Data {
+        let dim = 20
+        var cube = [Float](repeating: 0, count: dim * dim * dim * 4)
+        var idx = 0
+        for bI in 0..<dim {
+            let bf = Double(bI) / Double(dim - 1)
+            for gI in 0..<dim {
+                let gf = Double(gI) / Double(dim - 1)
+                for rI in 0..<dim {
+                    let rf = Double(rI) / Double(dim - 1)
+                    var r = rf, g = gf, b = bf
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+                    switch profile {
+                    case .none:
+                        break
+                    case .fujiClassicChrome:
+                        // Iconic Fujifilm Classic Chrome: muted deep greens, cyan-shifted blues, punchy documentary shadows, warm ivory highlights
+                        let s = 1.0 - 0.14 * smoothstep(luma)
+                        r = luma + (r - luma) * (s + 0.05)
+                        g = luma + (g - luma) * (s - 0.08)
+                        b = luma + (b - luma) * (s + 0.04)
+                        // Cyan shift in blues & subtle filmic contrast S-curve
+                        if b > r && b > g * 0.9 { g += (b - r) * 0.14; b -= (b - r) * 0.04 }
+                        r = pow(max(0, r), 1.06) + 0.015 * luma
+                        g = pow(max(0, g), 1.08) + 0.010 * luma
+                        b = pow(max(0, b), 1.09) - 0.012 * (1.0 - luma)
+                    case .fujiClassicNeg:
+                        // Fujifilm Classic Negative: emerald-teal shadows, rich crimson reds, warm golden highlights
+                        let shW = pow(1.0 - luma, 1.8)
+                        let hiW = pow(luma, 1.6)
+                        r = r * 1.06 - 0.03 * shW + 0.03 * hiW
+                        g = g * 1.02 + 0.025 * shW + 0.01 * hiW
+                        b = b * 0.96 + 0.035 * shW - 0.03 * hiW
+                        // High midtone contrast pop
+                        r = r + 0.08 * sin((r - 0.5) * .pi)
+                        g = g + 0.06 * sin((g - 0.5) * .pi)
+                        b = b + 0.05 * sin((b - 0.5) * .pi)
+                    case .leicaM11:
+                        // Leica M11 Look: deep velvet blacks, rich crimson & gold micro-contrast, luminous skin highlights
+                        r = pow(max(0, r), 1.12) * 1.05
+                        g = pow(max(0, g), 1.14) * 1.02
+                        b = pow(max(0, b), 1.16) * 0.99
+                        let hiRoll = pow(luma, 2.2) * 0.04
+                        r += hiRoll; g += hiRoll * 0.85; b += hiRoll * 0.55
+                    case .ricohGRPositive:
+                        // Ricoh GR IIIx Positive Film: street-photography punchy saturation, deep contrasty blacks, cool crisp highlights
+                        let sat = 1.24
+                        r = luma + (r - luma) * sat
+                        g = luma + (g - luma) * sat
+                        b = luma + (b - luma) * sat
+                        r = pow(max(0, min(1, r)), 1.15)
+                        g = pow(max(0, min(1, g)), 1.13)
+                        b = pow(max(0, min(1, b)), 1.09) + 0.015 * (1.0 - luma)
+                    case .hasselbladNatural:
+                        // Hasselblad HNCS: extraordinarily smooth skin transition, natural olive-emerald foliage, clean neutral grays
+                        if g > r && g > b { r += (g - r) * 0.08; b -= (g - b) * 0.04 }
+                        if r > g && g > b { g += (r - b) * 0.04 } // creamy skin tones
+                        let hiSmooth = luma > 0.78 ? (luma - 0.78) * 0.12 : 0.0
+                        r -= hiSmooth * 0.3; g -= hiSmooth * 0.25; b -= hiSmooth * 0.2
+                    case .kodakPortra400:
+                        // Kodak Portra 400: lifted pastel shadows, warm peach skin tones, airy warm highlights, gentle saturation
+                        let lift = 0.032 * pow(1.0 - luma, 2.0)
+                        r = r * 0.98 + lift * 1.15 + 0.025 * luma
+                        g = g * 0.97 + lift * 1.05 + 0.015 * luma
+                        b = b * 0.95 + lift * 1.25 - 0.015 * luma
+                        let sat = 0.94
+                        let nl = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        r = nl + (r - nl) * sat
+                        g = nl + (g - nl) * sat
+                        b = nl + (b - nl) * sat
+                    }
+
+                    cube[idx] = Float(max(0, min(1, r)))
+                    cube[idx + 1] = Float(max(0, min(1, g)))
+                    cube[idx + 2] = Float(max(0, min(1, b)))
+                    cube[idx + 3] = 1.0
+                    idx += 4
+                }
+            }
+        }
+        return Data(bytes: cube, count: cube.count * MemoryLayout<Float>.size)
+    }
+
+    // MARK: - #43 Physical Volumetric God Rays & Rainbow Prism Flare
+
+    private func applyVolumetricGodRays(to image: CIImage, extent: CGRect, intensity: Double, normX: Double, normY: Double) -> CIImage {
+        let amt = max(0.0, min(1.0, intensity))
+        let lightPt = CGPoint(x: extent.minX + CGFloat(normX) * extent.width, y: extent.minY + CGFloat(normY) * extent.height)
+
+        // 1. Extract real bright sky/window gaps from the photo & stretch radially into volumetric light shafts!
+        let hiExtract = CIFilter.colorMatrix()
+        hiExtract.inputImage = image
+        hiExtract.rVector = CIVector(x: 1.9, y: 0, z: 0, w: 0)
+        hiExtract.gVector = CIVector(x: 0, y: 1.7, z: 0, w: 0)
+        hiExtract.bVector = CIVector(x: 0, y: 0, z: 1.3, w: 0)
+        hiExtract.biasVector = CIVector(x: -1.15, y: -1.15, z: -1.15, w: 0)
+
+        let shafts = CIFilter.zoomBlur()
+        shafts.inputImage = hiExtract.outputImage?.clampedToExtent()
+        shafts.center = lightPt
+        shafts.amount = Float(28.0 + amt * 62.0)
+
+        // 2. Warm solar core scatter using CISunbeamsGenerator
+        let beams = CIFilter.sunbeamsGenerator()
+        beams.center = lightPt
+        beams.color = CIColor(red: 1.0, green: 0.84, blue: 0.52, alpha: CGFloat(0.45 * amt))
+        beams.sunRadius = Float(min(extent.width, extent.height) * 0.06)
+        beams.maxStriationRadius = 2.6
+        beams.striationStrength = Float(0.35 + amt * 0.45)
+        beams.striationContrast = 1.25
+        beams.time = 0.2
+
+        var out = image
+        if let shaftCI = shafts.outputImage?.cropped(to: extent) {
+            let tint = CIFilter.colorMatrix()
+            tint.inputImage = shaftCI
+            tint.rVector = CIVector(x: 1.15, y: 0, z: 0, w: 0)
+            tint.gVector = CIVector(x: 0, y: 0.92, z: 0, w: 0)
+            tint.bVector = CIVector(x: 0, y: 0, z: 0.58, w: 0)
+            tint.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(amt * 0.88))
+            let screen = CIFilter.screenBlendMode()
+            screen.inputImage = tint.outputImage
+            screen.backgroundImage = out
+            if let s = screen.outputImage?.cropped(to: extent) { out = s }
+        }
+        if let sunCI = beams.outputImage?.cropped(to: extent) {
+            let screen = CIFilter.screenBlendMode()
+            screen.inputImage = sunCI
+            screen.backgroundImage = out
+            if let s = screen.outputImage?.cropped(to: extent) { out = s }
+        }
+        return out
+    }
+
+    private func applyPrismLensFlare(to image: CIImage, extent: CGRect, intensity: Double) -> CIImage {
+        let amt = CGFloat(max(0.0, min(1.0, intensity)))
+        let w = extent.width, h = extent.height
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 1.0; fmt.opaque = false
+        let rw = min(640, max(240, w))
+        let rh = rw * (h / max(1, w))
+        let prismUI = UIGraphicsImageRenderer(size: CGSize(width: rw, height: rh), format: fmt).image { ctx in
+            let cg = ctx.cgContext
+            let colors: [CGColor] = [
+                UIColor(red: 1.0, green: 0.25, blue: 0.35, alpha: 0.0).cgColor,
+                UIColor(red: 1.0, green: 0.35, blue: 0.25, alpha: 0.55 * amt).cgColor,
+                UIColor(red: 1.0, green: 0.85, blue: 0.22, alpha: 0.50 * amt).cgColor,
+                UIColor(red: 0.20, green: 0.95, blue: 0.65, alpha: 0.45 * amt).cgColor,
+                UIColor(red: 0.22, green: 0.58, blue: 1.0, alpha: 0.52 * amt).cgColor,
+                UIColor(red: 0.72, green: 0.28, blue: 1.0, alpha: 0.0).cgColor
+            ]
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0.0, 0.22, 0.40, 0.58, 0.78, 1.0]) {
+                // Diagonal rainbow crystal prism streak across upper-left & lower-right edge
+                cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: rh * 0.08), end: CGPoint(x: rw * 0.48, y: rh * 0.46), options: [])
+                cg.drawLinearGradient(grad, start: CGPoint(x: rw, y: rh * 0.88), end: CGPoint(x: rw * 0.58, y: rh * 0.54), options: [])
+            }
+        }
+        guard let pCG = prismUI.cgImage else { return image }
+        let pCI = CIImage(cgImage: pCG)
+            .transformed(by: CGAffineTransform(scaleX: w / rw, y: h / rh))
+            .transformed(by: CGAffineTransform(translationX: extent.origin.x, y: extent.origin.y))
+        let screen = CIFilter.screenBlendMode()
+        screen.inputImage = pCI
+        screen.backgroundImage = image
+        return screen.outputImage?.cropped(to: extent) ?? image
     }
 
     // MARK: - Perspective Correction (Architecture Straighten)
